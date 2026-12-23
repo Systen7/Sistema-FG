@@ -2,21 +2,23 @@
 import { redirect } from 'next/navigation'
 import { eq } from 'drizzle-orm'
 import { db, schema as s } from '@/db'
-import { bloqueado, confere, iniciarSessao, limparFalhas, registrarFalha, encerrarSessao } from '@/lib/auth'
+import { confere, iniciarSessao, limparFalhas, reservarTentativa, encerrarSessao } from '@/lib/auth'
+import { problemaSegredo } from '@/lib/token-edge'
 import { soDigitos } from '@/lib/format'
 
 export type Resp = { erro?: string; restam?: number } | undefined
 
 export async function entrarMotorista(telefone: string, pin: string): Promise<Resp> {
   const tel = soDigitos(telefone)
-  if (tel.length < 10) return { erro: 'Digite o celular com DDD.' }
+  if (tel.length < 10 || tel.length > 11) return { erro: 'Digite o celular com DDD.' }
   if (!/^\d{4}$/.test(pin)) return { erro: 'O PIN tem 4 números.' }
+  const falta = problemaSegredo()
+  if (falta) return { erro: falta }
   const chave = 'tel:' + tel
-  const min = await bloqueado(chave)
-  if (min) return { erro: `Muitas tentativas erradas. Tente de novo em ${min} min ou peça ajuda ao escritório.` }
+  const { espera, restam } = await reservarTentativa(chave)
+  if (espera) return { erro: `Muitas tentativas erradas. Tente de novo em ${espera} min ou peça ajuda ao escritório.` }
   const [m] = await db.select().from(s.motoristas).where(eq(s.motoristas.telefone, tel))
   if (!m || !m.ativo || !(await confere(pin, m.pinHash))) {
-    const restam = await registrarFalha(chave)
     return { erro: restam > 0 ? 'Celular ou PIN não conferem.' : 'Muitas tentativas erradas. Aguarde 15 min.', restam }
   }
   await limparFalhas(chave)
@@ -27,14 +29,14 @@ export async function entrarMotorista(telefone: string, pin: string): Promise<Re
 export async function entrarAdmin(usuario: string, senha: string): Promise<Resp> {
   const u = usuario.trim().toLowerCase()
   if (!u || !senha) return { erro: 'Preencha usuário e senha.' }
+  if (u.length > 100) return { erro: 'Usuário ou senha incorretos.' }
+  const falta = problemaSegredo()
+  if (falta) return { erro: falta }
   const chave = 'adm:' + u
-  const min = await bloqueado(chave)
-  if (min) return { erro: `Muitas tentativas erradas. Tente de novo em ${min} min.` }
+  const { espera } = await reservarTentativa(chave)
+  if (espera) return { erro: `Muitas tentativas erradas. Tente de novo em ${espera} min.` }
   const [a] = await db.select().from(s.administradores).where(eq(s.administradores.usuario, u))
-  if (!a || !(await confere(senha, a.senhaHash))) {
-    await registrarFalha(chave)
-    return { erro: 'Usuário ou senha incorretos.' }
-  }
+  if (!a || !(await confere(senha, a.senhaHash))) return { erro: 'Usuário ou senha incorretos.' }
   await limparFalhas(chave)
   await iniciarSessao({ tipo: 'admin', id: a.id, v: a.versaoSessao })
   redirect('/admin')

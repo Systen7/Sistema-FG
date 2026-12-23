@@ -8,6 +8,7 @@ import { agregar, calcViagem } from '@/lib/calc'
 import { dias, hoje, mesAtual, nomeMes } from '@/lib/datas'
 import { dataCurta, dataLonga, num, primeiroNome, reais, reaisC } from '@/lib/format'
 import { ListaGastos } from './lista-gastos'
+import { PaginasOffline } from './shell'
 import { DocumentosViagem } from './documentos'
 import { documentosDasViagens } from '@/lib/documentos'
 
@@ -24,6 +25,7 @@ export default async function Viagem() {
 
   return (
     <>
+      <PaginasOffline motoristaId={m.id} viagemId={v?.id ?? 0} />
       <div>
         <p className="lbl">{cam ? <><span className="plate">{cam.placa}</span>{cam.placaCarreta && <> <span className="plate">{cam.placaCarreta}</span></>}</> : 'Sem caminhão definido'}</p>
         <h1 style={{ marginTop: 8 }}>Olá, {primeiroNome(m.nome)}</h1>

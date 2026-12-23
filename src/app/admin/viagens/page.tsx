@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { Plus, Download } from 'lucide-react'
 import { eq, inArray } from 'drizzle-orm'
@@ -16,6 +17,7 @@ import { salvarViagem } from '../actions'
 export const metadata = { title: 'Viagens' }
 
 export default async function Viagens(props: PageProps<'/admin/viagens'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const status = sp.status === 'andamento' || sp.status === 'encerrada' ? sp.status : undefined
   const motoristaId = Number(sp.motorista) || undefined
@@ -48,7 +50,7 @@ export default async function Viagens(props: PageProps<'/admin/viagens'>) {
   return (
     <>
       <Cabecalho titulo="Viagens" texto="Todas as viagens de todos os motoristas. Clique numa viagem para ver as despesas, as fotos e corrigir o que precisar.">
-        <a className="btn" href={`/api/admin/exportar?tipo=viagens${mes ? '&mes=' + mes : ''}`}><Download className="ico" />Planilha</a>
+        <a className="btn" href={`/api/admin/exportar?tipo=viagens${q.size ? '&' + q : ''}`}><Download className="ico" />Baixar PDF</a>
         <Link href={`${aqui}${q.size ? '&' : '?'}novo=1`} scroll={false} className="btn pri"><Plus className="ico" />Nova viagem</Link>
       </Cabecalho>
 

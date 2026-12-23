@@ -1,67 +1,88 @@
+import { asc } from 'drizzle-orm'
+import { db, schema } from '@/db'
 import { adminDaApi } from '@/lib/auth'
-import { config, viagensDoMes, viagensFiltradas, motoristas, caminhoes, manutencoes } from '@/lib/dados'
+import { config, viagensFiltradas, motoristas, caminhoes, manutencoes, lancamentosDoMes, acertosDoMes } from '@/lib/dados'
 import { acerto, calcViagem } from '@/lib/calc'
-import { mesAtual, mesValido } from '@/lib/datas'
-import { nomeTipo } from '@/lib/format'
+import { dataDe, mesAtual, mesValido, nomeMes } from '@/lib/datas'
+import { dataCurta, dataLonga, nomeTipo, num, reaisC } from '@/lib/format'
+import { gerarPdf, type Coluna } from '@/lib/pdf'
 
-// Planilha CSV no padrão brasileiro (ponto e vírgula, vírgula decimal, BOM para o Excel reconhecer acentos).
-const cel = (v: unknown) => {
-  if (v == null) return ''
-  if (typeof v === 'number') return String(Math.round(v * 100) / 100).replace('.', ',')
-  let s = String(v)
-  // Texto digitado por usuários começando com = + - @ viraria fórmula no Excel: neutraliza com apóstrofo.
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s
-  return /[;"\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
-}
-const rs = (c: number) => c / 100
+const val = (c: number) => (c < 0 ? '-' : '') + num(Math.abs(c) / 100, 2) // o "R$" fica no título da coluna
+const soma = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0)
+const SITUACAO = { pendente: 'Pendente', aprovada: 'Aprovada', recusada: 'Recusada' }
+const SITUACAO_DOC = { autorizado: 'Autorizado', encerrado: 'Encerrado', cancelado: 'Cancelado', sem_protocolo: 'Sem protocolo' }
 
+/** Relatórios do escritório, sempre em PDF. */
 export async function GET(req: Request) {
   if (!(await adminDaApi())) return new Response('Não autorizado', { status: 401 })
-  const u = new URL(req.url)
-  const tipo = u.searchParams.get('tipo') ?? 'viagens'
-  const mesP = u.searchParams.get('mes')
-  const mes = mesValido(mesP) ? mesP : null
+  const p = new URL(req.url).searchParams
+  const tipo = p.get('tipo') ?? 'viagens', mesP = p.get('mes')
+  let mes = mesValido(mesP) ? mesP : null
   const [cfg, ms, cs] = await Promise.all([config(), motoristas(), caminhoes()])
   const nm = (id: number) => ms.find((m) => m.id === id)?.nome ?? ''
   const pl = (id: number) => cs.find((c) => c.id === id)?.placa ?? ''
-  const vs = mes ? await viagensDoMes(mes) : await viagensFiltradas({})
-  let linhas: unknown[][] = []
+  let titulo: string, colunas: Coluna[], linhas: string[][], total: string[] | undefined
+  const filtros: string[] = []
 
   if (tipo === 'viagens') {
-    linhas = [['Nº', 'Motorista', 'Caminhão', 'Origem', 'Destino', 'Carga', 'Início', 'Chegada', 'Situação', 'Km inicial', 'Km final', 'Km rodado', 'Km vazio', 'Litros', 'Km/l', 'Frete (R$)', 'Combustível (R$)', 'Pedágio (R$)', 'Outras despesas (R$)', 'Comissão %', 'Comissão (R$)', 'Adiantamento (R$)', 'Lucro da viagem (R$)']]
-    for (const v of vs) {
-      const c = calcViagem(v, cfg.retornoPct)
-      linhas.push([v.id, nm(v.motoristaId), pl(v.caminhaoId), v.origem, v.destino, v.carga, v.inicio, v.fim, v.status === 'andamento' ? 'Em viagem' : 'Encerrada', v.kmInicial, v.kmFinal, c.km, v.kmVazio, c.litros, c.consumo, rs(v.frete), rs(c.diesel), rs(c.pedagio), rs(c.outros), v.comissaoPct, rs(c.comissao), rs(v.adiantamento), rs(c.lucro)])
-    }
+    const st = p.get('status'), status = st === 'andamento' || st === 'encerrada' ? st : undefined
+    const motoristaId = Number(p.get('motorista')) || undefined
+    const vs = (await viagensFiltradas({ mes: mes ?? undefined, status, motoristaId }, null)).map((v) => ({ v, c: calcViagem(v, cfg.retornoPct) }))
+    if (motoristaId) filtros.push(nm(motoristaId))
+    if (status) filtros.push(status === 'andamento' ? 'só em viagem' : 'só encerradas')
+    titulo = 'Viagens'
+    colunas = [
+      { titulo: 'Nº', larg: 10 }, { titulo: 'Motorista / caminhão', larg: 30 }, { titulo: 'Rota e carga' }, { titulo: 'Saída e chegada', larg: 20 }, { titulo: 'Km (vazio)', dir: true, larg: 17 }, { titulo: 'Km/l', dir: true, larg: 11 },
+      { titulo: 'Frete (R$)', dir: true, larg: 22 }, { titulo: 'Combust. (R$)', dir: true, larg: 20 }, { titulo: 'Pedágio (R$)', dir: true, larg: 20 }, { titulo: 'Outras (R$)', dir: true, larg: 20 },
+      { titulo: 'Comissão (R$)', dir: true, larg: 20 }, { titulo: 'Adiant. (R$)', dir: true, larg: 19 }, { titulo: 'Lucro (R$)', dir: true, larg: 22 },
+    ]
+    linhas = vs.map(({ v, c }) => [
+      String(v.id), `${nm(v.motoristaId)}\n${pl(v.caminhaoId)}`, `${v.origem} > ${v.destino}\n${v.carga}`, `${dataLonga(v.inicio)}\n${v.fim ? dataLonga(v.fim) : 'em viagem'}`,
+      c.km == null ? '—' : num(c.km) + (v.kmVazio ? `\n(${num(v.kmVazio)})` : ''), c.consumo ? num(c.consumo, 2) : '—',
+      v.frete ? val(v.frete) : 'a confirmar', val(c.diesel), val(c.pedagio), val(c.outros),
+      val(c.comissao) + (v.comissaoValor == null ? `\n(${num(v.comissaoPct, v.comissaoPct % 1 ? 2 : 0)}%)` : '\n(valor fixo)'), val(v.adiantamento), v.status === 'encerrada' ? val(c.lucro) : 'em aberto',
+    ])
+    // Como na tela: o lucro total só conta viagem encerrada.
+    total = ['', `${vs.length} ${vs.length === 1 ? 'viagem' : 'viagens'}`, '', '', num(soma(vs, (x) => x.c.km ?? 0)), '', val(soma(vs, (x) => x.v.frete)), val(soma(vs, (x) => x.c.diesel)), val(soma(vs, (x) => x.c.pedagio)), val(soma(vs, (x) => x.c.outros)),
+      val(soma(vs, (x) => x.c.comissao)), val(soma(vs, (x) => x.v.adiantamento)), val(soma(vs.filter((x) => x.v.status === 'encerrada'), (x) => x.c.lucro))]
   } else if (tipo === 'despesas') {
-    linhas = [['Viagem', 'Motorista', 'Caminhão', 'Data', 'Tipo', 'Valor (R$)', 'Litros', 'Quem pagou', 'Situação', 'Observação', 'Tem foto']]
-    for (const v of vs) for (const d of v.despesas) linhas.push([v.id, nm(v.motoristaId), pl(v.caminhaoId), d.data, nomeTipo(d.tipo), rs(d.valor), d.litros, d.pagoPor === 'motorista' ? 'Motorista' : 'Empresa', d.status, d.obs, d.fotoId ? 'sim' : 'não'])
+    const ds = (await viagensFiltradas({ mes: mes ?? undefined }, null)).flatMap((v) => v.despesas.map((d) => ({ v, d })))
+    titulo = 'Despesas'
+    colunas = [{ titulo: 'Viagem', larg: 15 }, { titulo: 'Data', larg: 20 }, { titulo: 'Motorista', larg: 42 }, { titulo: 'Caminhão', larg: 20 }, { titulo: 'Tipo', larg: 30 }, { titulo: 'Observação' }, { titulo: 'Litros', dir: true, larg: 16 }, { titulo: 'Quem pagou', larg: 22 }, { titulo: 'Situação', larg: 20 }, { titulo: 'Foto', larg: 12 }, { titulo: 'Valor (R$)', dir: true, larg: 26 }]
+    linhas = ds.map(({ v, d }) => [String(v.id), dataLonga(d.data), nm(v.motoristaId), pl(v.caminhaoId), nomeTipo(d.tipo), d.obs ?? '', d.litros ? num(d.litros, 2) : '', d.pagoPor === 'motorista' ? 'Motorista' : 'Empresa', SITUACAO[d.status], d.fotoId ? 'sim' : 'não', val(d.valor)])
+    total = ['', '', 'Total sem recusadas', '', '', '', '', '', '', '', val(soma(ds.filter((x) => x.d.status !== 'recusada'), (x) => x.d.valor))]
   } else if (tipo === 'acerto') {
-    const m = mes ?? mesAtual()
-    const doMes = mes ? vs : await viagensDoMes(m)
-    linhas = [['Mês', 'Motorista', 'Viagens', 'Comissões (R$)', 'Reembolsos (R$)', 'Adiantamentos (R$)', 'Saldo (R$)']]
-    for (const mo of ms) {
-      const a = acerto(doMes.filter((v) => v.motoristaId === mo.id && v.status === 'encerrada'), cfg.retornoPct)
-      if (a.viagens) linhas.push([m, mo.nome, a.viagens, rs(a.comissao), rs(a.reembolso), rs(a.adiantamento), rs(a.saldo)])
-    }
+    const m = (mes ??= mesAtual())
+    const [vs, lancs, pagos] = await Promise.all([viagensFiltradas({ mes: m, status: 'encerrada' }, null), lancamentosDoMes(m), acertosDoMes(m)])
+    const as = ms.map((mo) => ({ mo, pago: pagos.find((x) => x.motoristaId === mo.id), ls: lancs.filter((l) => l.motoristaId === mo.id), a: acerto(vs.filter((v) => v.motoristaId === mo.id), cfg.retornoPct, lancs.filter((l) => l.motoristaId === mo.id)) }))
+      .filter((x) => x.a.viagens || x.ls.length)
+    titulo = 'Acerto de motoristas'
+    colunas = [{ titulo: 'Motorista' }, { titulo: 'Viagens', dir: true, larg: 17 }, { titulo: 'Comissões (R$)', dir: true, larg: 29 }, { titulo: 'Reembolsos (R$)', dir: true, larg: 29 }, { titulo: 'Acréscimos (R$)', dir: true, larg: 29 }, { titulo: 'Adiantamentos (R$)', dir: true, larg: 33 }, { titulo: 'Descontos (R$)', dir: true, larg: 29 }, { titulo: 'Saldo (R$)', dir: true, larg: 29 }, { titulo: 'Situação', larg: 34 }]
+    linhas = as.map(({ mo, a, pago }) => [mo.nome, String(a.viagens), val(a.comissao), val(a.reembolso), val(a.acrescimo), val(-a.adiantamento), val(-a.desconto), val(a.saldo),
+      pago ? `Pago em ${dataLonga(dataDe(pago.pagoEm))}${pago.valor !== a.saldo ? `\n(foi pago ${val(pago.valor)})` : ''}` : a.saldo < 0 ? 'Motorista devolve' : 'A pagar'])
+    total = ['Total', String(soma(as, (x) => x.a.viagens)), ...(['comissao', 'reembolso', 'acrescimo'] as const).map((k) => val(soma(as, (x) => x.a[k]))), val(-soma(as, (x) => x.a.adiantamento)), val(-soma(as, (x) => x.a.desconto)), val(soma(as, (x) => x.a.saldo)), '']
   } else if (tipo === 'manutencoes') {
-    linhas = [['Data', 'Caminhão', 'Tipo', 'Descrição', 'Valor (R$)', 'Imprevisto']]
-    for (const x of await manutencoes()) if (!mes || x.data.startsWith(mes)) linhas.push([x.data, pl(x.caminhaoId), x.tipo, x.descricao, rs(x.valor), x.imprevisto ? 'sim' : 'não'])
+    const xs = (await manutencoes()).filter((x) => !mes || x.data.startsWith(mes))
+    titulo = 'Manutenções'
+    colunas = [{ titulo: 'Data', larg: 24 }, { titulo: 'Caminhão', larg: 26 }, { titulo: 'Tipo', larg: 32 }, { titulo: 'Descrição' }, { titulo: 'Imprevisto', larg: 24 }, { titulo: 'Valor (R$)', dir: true, larg: 32 }]
+    linhas = xs.map((x) => [dataLonga(x.data), pl(x.caminhaoId), x.tipo, x.descricao, x.imprevisto ? 'sim' : 'não', val(x.valor)])
+    total = ['Total', '', '', '', '', val(soma(xs, (x) => x.valor))]
   } else if (tipo === 'documentos') {
-    const { db, schema } = await import('@/db')
-    const { asc } = await import('drizzle-orm')
-    const { dataDe } = await import('@/lib/datas')
-    const docs = await db.select().from(schema.documentos).orderBy(asc(schema.documentos.emitidoEm))
-    linhas = [['Tipo', 'Número', 'Série', 'Chave', 'Emissão', 'Situação', 'Encerrado em', 'Viagem', 'Origem', 'Destino', 'Produto', 'Peso (kg)', 'Valor (R$)', 'Placa', 'Remetente', 'Destinatário']]
-    for (const d of docs) {
-      const em = dataDe(d.emitidoEm)
-      if (mes && !em.startsWith(mes)) continue
-      linhas.push([d.tipo === 'cte' ? 'CT-e' : 'MDF-e', d.numero, d.serie, '\u200b' + d.chave, em, d.situacao, d.encerradoEm ? dataDe(d.encerradoEm) : '', d.viagemId, d.origem, d.destino, d.produto, d.pesoKg, d.valor != null ? rs(d.valor) : null, d.placa, d.remetente, d.destinatario])
-    }
+    const docs = (await db.select().from(schema.documentos).orderBy(asc(schema.documentos.emitidoEm))).filter((d) => !mes || dataDe(d.emitidoEm).startsWith(mes))
+    titulo = 'CT-e e MDF-e'
+    colunas = [{ titulo: 'Documento', larg: 26 }, { titulo: 'Emissão', larg: 20 }, { titulo: 'Situação', larg: 28 }, { titulo: 'Viagem', larg: 14 }, { titulo: 'Rota e produto', larg: 46 }, { titulo: 'Remetente / destinatário' }, { titulo: 'Placa', larg: 18 }, { titulo: 'Peso (kg)', dir: true, larg: 20 }, { titulo: 'Valor (R$)', dir: true, larg: 25 }, { titulo: 'Chave de acesso', larg: 40 }]
+    linhas = docs.map((d) => [
+      `${d.tipo === 'cte' ? 'CT-e' : 'MDF-e'} ${d.numero}\nsérie ${d.serie}`, dataLonga(dataDe(d.emitidoEm)), SITUACAO_DOC[d.situacao] + (d.encerradoEm ? `\nem ${dataCurta(dataDe(d.encerradoEm))}` : ''), d.viagemId ? String(d.viagemId) : '—',
+      [[d.origem, d.destino].filter(Boolean).join(' > '), d.produto].filter(Boolean).join('\n'), [d.remetente, d.destinatario].filter(Boolean).join('\n'), d.placa ?? '', d.pesoKg != null ? num(d.pesoKg) : '', d.valor != null ? val(d.valor) : '',
+      `${d.chave.slice(0, 22)}\n${d.chave.slice(22)}`,
+    ])
   } else return new Response('Tipo inválido', { status: 400 })
 
-  const csv = '﻿' + linhas.map((l) => l.map(cel).join(';')).join('\r\n')
-  return new Response(csv, {
-    headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="fg-${tipo}-${mes ?? 'tudo'}.csv"`, 'Cache-Control': 'no-store' },
+  const pdf = gerarPdf({
+    titulo, colunas, linhas, total, subtitulo: [mes ? nomeMes(mes) : 'Todos os meses', ...filtros].join(' · '), empresa: cfg.nomeEmpresa, vazio: 'Nenhum registro neste período.',
+    geradoEm: new Date().toLocaleString('pt-BR', { timeZone: process.env.TZ_EMPRESA || 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }),
+  })
+  return new Response(pdf, {
+    headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="fg-${tipo}-${mes ?? 'tudo'}.pdf"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   })
 }

@@ -1,3 +1,5 @@
+import { placasEquivalentes } from '@/lib/fiscal'
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { and, desc, eq, inArray, or } from 'drizzle-orm'
@@ -18,6 +20,7 @@ import { camposViagem, camposDespesa } from '../../campos'
 import { salvarViagem, excluirViagem, salvarDespesa, excluirDespesa, aprovarDespesa, aprovarVarias, recusarDespesa } from '../../actions'
 
 export default async function DetalheViagem(props: PageProps<'/admin/viagens/[id]'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const { id } = await props.params
   const sp = await props.searchParams
   const v = await viagem(Number(id))
@@ -37,10 +40,10 @@ export default async function DetalheViagem(props: PageProps<'/admin/viagens/[id
   const meta = cam?.metaConsumo ?? 0
   const docs = await documentosDasViagens([v.id])
   const validos = docs.filter((d) => d.situacao !== 'cancelado')
-  const freteCte = validos.filter((d) => d.tipo === 'cte').reduce((t, d) => t + (d.valor ?? 0), 0)
+  const freteCte = validos.filter((d) => d.tipo === 'cte' && d.situacao === 'autorizado').reduce((t, d) => t + (d.valor ?? 0), 0)
   const avisosFiscais: string[] = []
   for (const d of validos.filter((x) => x.tipo === 'mdfe')) {
-    if (d.placa && cam && d.placa !== cam.placa) avisosFiscais.push(`O MDF-e nº ${d.numero} foi emitido para a placa ${d.placa}, mas a viagem está com o ${cam.placa}.`)
+    if (d.placa && cam && !placasEquivalentes(cam.placa).includes(d.placa)) avisosFiscais.push(`O MDF-e nº ${d.numero} foi emitido para a placa ${d.placa}, mas a viagem está com o ${cam.placa}.`)
     if (d.situacao === 'autorizado' && v.status === 'encerrada') avisosFiscais.push(`O MDF-e nº ${d.numero} continua aberto e a viagem já terminou. Encerre no seu emissor e depois importe o XML do encerramento (ou clique em “Encerrado”).`)
   }
   if (v.status === 'encerrada' && !validos.some((d) => d.tipo === 'cte')) avisosFiscais.push('Nenhum CT-e importado para esta viagem.')
@@ -63,7 +66,7 @@ export default async function DetalheViagem(props: PageProps<'/admin/viagens/[id
         <div className="minis">
           <div><span className="lbl">Frete</span><b>{v.frete ? reais(v.frete) : '—'}</b>{!v.frete && <span className="chip warn">a confirmar</span>}</div>
           <div><span className="lbl">Despesas</span><b>{reais(c.total)}</b><span className="small muted">combustível {reais(c.diesel)} · pedágio {reais(c.pedagio)}</span></div>
-          <div><span className="lbl">Comissão ({num(v.comissaoPct, v.comissaoPct % 1 ? 1 : 0)}%)</span><b>{reais(c.comissao)}</b></div>
+          <div><span className="lbl">Comissão {v.comissaoValor == null ? `(${num(v.comissaoPct, v.comissaoPct % 1 ? 1 : 0)}%)` : '(valor fixo)'}</span><b>{reais(c.comissao)}</b></div>
           <div><span className="lbl">Lucro da viagem</span><b><Valor v={c.lucro} /></b>{v.status === 'andamento' && <span className="small muted">parcial</span>}</div>
         </div>
         <div className="minis">
@@ -140,7 +143,7 @@ export default async function DetalheViagem(props: PageProps<'/admin/viagens/[id
       {sp.editar && (
         <FormModal titulo={`Editar viagem ${v.id}`} campos={camposViagem(ms.map((x) => [String(x.id), x.nome]), cs.map((x) => [String(x.id), x.placa]))}
           valores={{ ...v, motoristaId: String(v.motoristaId), caminhaoId: String(v.caminhaoId) }} acao={salvarViagem.bind(null, v.id, aqui)}
-          excluir={excluirViagem.bind(null, v.id)} fechar={aqui} />
+          excluir={excluirViagem.bind(null, v.id)} fechar={aqui} ocultos={{ comissaoAntes: String(v.comissaoPct), adiantamentoAntes: String(v.adiantamento) }} />
       )}
       {editD && (
         <FormModal titulo={editD === 'nova' ? 'Lançar despesa' : 'Editar despesa'} campos={camposDespesa}

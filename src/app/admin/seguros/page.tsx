@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import { config, apolices, custosFixos, motoristas, caminhoes, viagensDoMes } from '@/lib/dados'
@@ -12,6 +13,7 @@ import { salvarApolice, excluirApolice, salvarFixo, excluirFixo } from '../actio
 export const metadata = { title: 'Seguros e custos fixos' }
 
 export default async function Seguros(props: PageProps<'/admin/seguros'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const H = hoje(), ant = somaMeses(mesAtual(), -1)
   const [cfg, ap, fx, ms, cs, vs] = await Promise.all([config(), apolices(), custosFixos(), motoristas(), caminhoes(), viagensDoMes(ant)])

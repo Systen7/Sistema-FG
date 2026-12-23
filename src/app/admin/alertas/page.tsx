@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import { config, motoristas, caminhoes, apolices, lembretes, pneus, dispensados, mdfeAbertos } from '@/lib/dados'
@@ -12,6 +13,7 @@ import { Regras } from './regras'
 export const metadata = { title: 'Alertas' }
 
 export default async function Alertas(props: PageProps<'/admin/alertas'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const H = hoje()
   const [cfg, ms, cs, ap, lb, pn, ds, mdfes] = await Promise.all([config(), motoristas(), caminhoes(), apolices(), lembretes(), pneus(), dispensados(), mdfeAbertos()])

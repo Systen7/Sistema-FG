@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { ArrowRight } from 'lucide-react'
 import { config, viagensDoMes, emAndamento, pendentes, motoristas, caminhoes, manutencoes, apolices, custosFixos, lembretes, pneus, dispensados, mesesDisponiveis, mdfeAbertos } from '@/lib/dados'
@@ -13,6 +14,7 @@ import { dispensarAlerta } from './actions'
 export const metadata = { title: 'Painel' }
 
 export default async function Painel(props: PageProps<'/admin'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const H = hoje(), atual = mesAtual()
   const mes = mesValido(sp.mes) && sp.mes <= atual ? sp.mes : atual

@@ -17,6 +17,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgres://fg:${DB_SENHA:-fg}@db:5432/fg
+      SESSION_SECRET: ${SESSION_SECRET:?defina SESSION_SECRET no arquivo .env (gere com openssl rand -base64 32)}
     ports:
       - "3000:3000"
 volumes:

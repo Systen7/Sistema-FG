@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import { CheckCheck } from 'lucide-react'
 import { pendentes, motoristas } from '@/lib/dados'
 import { reaisC } from '@/lib/format'
@@ -8,6 +9,7 @@ import { aprovarVarias } from '../actions'
 export const metadata = { title: 'Aprovações' }
 
 export default async function Aprovacoes() {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const [pe, ms] = await Promise.all([pendentes(), motoristas()])
   const total = pe.reduce((s, x) => s + x.d.valor, 0)
   const semFoto = pe.filter((x) => !x.d.fotoId).length

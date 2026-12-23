@@ -2,6 +2,8 @@
 // Fila de gastos para quando o celular está sem sinal.
 // Cada lançamento ganha um clientId no aparelho; o servidor ignora repetições, então reenviar é seguro.
 
+import { erroFoto, lerDespesa } from '@/lib/motorista-regras'
+
 export type ItemFila = {
   clientId: string; motoristaId: number; viagemId: number; tipo: string; valor: string; litros?: string; kmAbastecimento?: string
   obs?: string; pagoPor: string; data: string; foto?: Blob | null; criadoEm: number
@@ -23,7 +25,8 @@ async function tx<T>(modo: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequ
     const t = db.transaction(STORE, modo)
     const r = f(t.objectStore(STORE))
     t.oncomplete = () => { ok(r.result); db.close() }
-    t.onerror = () => { falha(t.error); db.close() }
+    // Memória cheia cancela a transação sem passar por onerror; sem isto a tela ficaria esperando para sempre.
+    t.onerror = t.onabort = () => { falha(t.error); db.close() }
   })
 }
 export const listar = () => tx<ItemFila[]>('readonly', (s) => s.getAll() as IDBRequest<ItemFila[]>).catch(() => [] as ItemFila[])
@@ -38,48 +41,70 @@ export function novoId() {
 
 function formData(i: ItemFila) {
   const f = new FormData()
-  for (const [k, v] of Object.entries(i)) if (v != null && k !== 'foto' && k !== 'criadoEm' && k !== 'motoristaId') f.set(k, String(v))
+  for (const [k, v] of Object.entries(i)) if (v != null && k !== 'foto' && k !== 'criadoEm') f.set(k, String(v))
   if (i.foto) f.set('foto', i.foto, 'comprovante.jpg')
   return f
 }
 
-export type Resultado = { estado: 'enviado' } | { estado: 'na-fila' } | { estado: 'erro'; erro: string }
+type Envio = 'ok' | 'sem-rede' | 'sessao' | 'depois' | { erro: string }
+/** Um envio ao servidor. Só tira da fila quem recebeu a resposta do próprio sistema (nunca uma página de erro ou de login de Wi-Fi). */
+async function postar(i: ItemFila): Promise<Envio> {
+  let r: Response
+  try { r = await fetch('/api/m/despesas', { method: 'POST', body: formData(i), signal: AbortSignal.timeout?.(90000) }) } catch { return 'sem-rede' }
+  const j = await r.json().catch(() => null)
+  if (r.ok && j?.ok) return 'ok'
+  if (r.status === 401) return 'sessao'
+  if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429 && j?.erro) return { erro: j.erro }
+  return 'depois'
+}
 
-/** Tenta enviar agora; sem sinal, guarda no aparelho e envia depois sozinho. */
+export type Resultado = { estado: 'enviado' } | { estado: 'na-fila'; semSessao?: boolean } | { estado: 'erro'; erro: string }
+
+const enviando = new Set<string>() // em envio pela tela agora: a sincronização não repete
+
+/** Tenta enviar agora; sem sinal, fica guardado no aparelho e vai depois sozinho. */
 export async function enviarGasto(i: ItemFila): Promise<Resultado> {
-  if (!navigator.onLine) { await guardar(i); avisar(); return { estado: 'na-fila' } }
+  // Confere aqui o mesmo que o servidor: sem sinal, uma recusa só apareceria depois, com o gasto já fora da tela.
+  const e = lerDespesa(formData(i))
+  if ('erro' in e) return { estado: 'erro', erro: e.erro }
+  const ef = i.foto ? erroFoto(i.foto) : null
+  if (ef) return { estado: 'erro', erro: ef + ' Tire outra ou envie sem foto.' }
+  enviando.add(i.clientId)
   try {
-    const r = await fetch('/api/m/despesas', { method: 'POST', body: formData(i) })
-    if (r.ok) return { estado: 'enviado' }
-    const j = await r.json().catch(() => ({}))
-    if (r.status >= 500) { await guardar(i); avisar(); return { estado: 'na-fila' } }
-    return { estado: 'erro', erro: j.erro ?? 'Não foi possível enviar.' }
-  } catch {
-    await guardar(i); avisar(); return { estado: 'na-fila' }
+    // Guarda antes de enviar: se o app fechar no meio do envio, o gasto não se perde.
+    const guardado = await guardar(i).then(() => true, () => false)
+    const r = navigator.onLine ? await postar(i) : 'sem-rede'
+    if (r === 'ok' || typeof r === 'object') {
+      await remover(i.clientId).catch(() => {})
+      return r === 'ok' ? { estado: 'enviado' } : { estado: 'erro', erro: r.erro }
+    }
+    if (guardado) return { estado: 'na-fila', semSessao: r === 'sessao' }
+    return { estado: 'erro', erro: 'O gasto não foi enviado e o celular não deixou guardar (memória cheia?). Não feche esta tela: tente de novo quando tiver sinal.' }
+  } finally {
+    enviando.delete(i.clientId)
+    avisar()
   }
 }
 
 let rodando = false
-export type Sincronia = { enviados: number; recusados: string[] }
+export type Sincronia = { enviados: number; recusados: string[]; semSessao: boolean }
 /** Envia o que ficou guardado por este motorista. Itens de outro motorista no mesmo celular ficam esperando o dono entrar. */
 export async function sincronizar(motoristaId: number): Promise<Sincronia> {
-  const r: Sincronia = { enviados: 0, recusados: [] }
+  const r: Sincronia = { enviados: 0, recusados: [], semSessao: false }
   if (rodando || !navigator.onLine) return r
   rodando = true
   try {
     for (const i of await listar()) {
       if (i.motoristaId != null && i.motoristaId !== motoristaId) continue // itens antigos, sem dono gravado, vão com quem estiver conectado
-      try {
-        const res = await fetch('/api/m/despesas', { method: 'POST', body: formData(i) })
-        if (res.ok) { await remover(i.clientId); r.enviados++; continue }
-        if (res.status === 401) break
-        // Recusa definitiva (ex.: viagem apagada pelo escritório): sai da fila, mas o motorista é avisado.
-        if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-          const j = await res.json().catch(() => ({}))
-          await remover(i.clientId)
-          r.recusados.push(`${i.tipo === 'Diesel' ? 'Combustível' : i.tipo} de R$ ${i.valor.replace('.', ',')}: ${j.erro ?? 'recusado pelo sistema'}`)
-        }
-      } catch { break }
+      if (enviando.has(i.clientId)) continue
+      const e = await postar(i)
+      if (e === 'sem-rede') break
+      if (e === 'sessao') { r.semSessao = true; break }
+      if (e === 'depois') continue
+      await remover(i.clientId).catch(() => {})
+      if (e === 'ok') r.enviados++
+      // Recusa definitiva (ex.: viagem apagada pelo escritório): sai da fila, mas o motorista é avisado.
+      else r.recusados.push(`${i.tipo === 'Diesel' ? 'Combustível' : i.tipo} de R$ ${i.valor.replace('.', ',')}: ${e.erro}`)
     }
   } finally {
     rodando = false

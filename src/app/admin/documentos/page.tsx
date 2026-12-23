@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { and, desc, eq, isNull, type SQL } from 'drizzle-orm'
 import { db, schema as s } from '@/db'
@@ -11,6 +12,7 @@ export const metadata = { title: 'Documentos fiscais' }
 const FILTROS = [['', 'Todos'], ['abertos', 'MDF-e abertos'], ['sem-viagem', 'Sem viagem'], ['cte', 'Só CT-e'], ['mdfe', 'Só MDF-e']] as const
 
 export default async function Documentos(props: PageProps<'/admin/documentos'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const filtro = String(sp.ver ?? '')
   const cond: SQL | undefined =

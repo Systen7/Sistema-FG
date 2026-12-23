@@ -96,6 +96,6 @@ test('fluxo completo motorista + escritório', async ({ browser }) => {
   await adm.getByRole('link', { name: /Rondonópolis\/MT → Santos\/SP/ }).first().click()
   await expect(adm.getByRole('img', { name: 'Comprovante' })).toBeVisible()
   const res = await adm.request.get('/api/admin/exportar?tipo=despesas')
-  expect(res.headers()['content-type']).toContain('text/csv')
-  expect(await res.text()).toContain('Pedágio')
+  expect(res.headers()['content-type']).toBe('application/pdf')
+  expect((await res.body()).subarray(0, 5).toString()).toBe('%PDF-')
 })

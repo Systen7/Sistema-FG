@@ -1,5 +1,6 @@
 import Link from 'next/link'
 import { Plus, Smartphone } from 'lucide-react'
+import { exigirAdmin } from '@/lib/auth'
 import { config, motoristas, caminhoes, viagensDoMes, emAndamento, mesesDisponiveis } from '@/lib/dados'
 import { agregar } from '@/lib/calc'
 import { hoje, mesAtual, mesValido, nomeMes } from '@/lib/datas'
@@ -13,6 +14,7 @@ import { Acesso } from './acesso'
 export const metadata = { title: 'Motoristas' }
 
 export default async function Motoristas(props: PageProps<'/admin/motoristas'>) {
+  await exigirAdmin() // o layout não roda de novo ao navegar entre abas
   const sp = await props.searchParams
   const H = hoje(), atual = mesAtual()
   const mes = mesValido(sp.mes) && sp.mes <= atual ? sp.mes : atual

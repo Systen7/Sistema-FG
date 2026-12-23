@@ -67,7 +67,7 @@ export function Sair({ acao }: { acao: () => Promise<void> }) {
   const [pend, start] = useTransition()
   return (
     <button className="btn lg block ghost" disabled={pend} onClick={() => start(async () => {
-      try { for (const k of await caches.keys()) if (k.startsWith('fg-paginas')) await caches.delete(k) } catch {}
+      try { for (const k of await caches.keys()) if (k.startsWith('fg-paginas')) await caches.delete(k); localStorage.removeItem('fg:paginas') } catch {}
       await acao()
     })}>
       <LogOut className="ico" />Sair deste celular

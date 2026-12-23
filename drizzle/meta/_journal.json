@@ -22,6 +22,13 @@
       "when": 1792006897711,
       "tag": "0002_documentos_fiscais",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797986841012,
+      "tag": "0003_comissoes_adiantamentos",
+      "breakpoints": true
     }
   ]
 }

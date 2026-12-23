@@ -2,7 +2,7 @@ import Link from 'next/link'
 import { and, eq } from 'drizzle-orm'
 import { db, schema as s } from '@/db'
 import { exigirMotorista } from '@/lib/auth'
-import { config, viagensDoMes } from '@/lib/dados'
+import { config, lancamentosDoMes, viagensDoMes } from '@/lib/dados'
 import { acerto, agregar, calcViagem } from '@/lib/calc'
 import { mesAtual, mesValido, nomeMes, somaMeses, dataDe } from '@/lib/datas'
 import { dataCurta, dataLonga, num, reais, reaisC } from '@/lib/format'
@@ -17,8 +17,9 @@ export default async function Extrato(props: PageProps<'/m/extrato'>) {
   const cfg = await config()
   const vs = await viagensDoMes(mes, { motoristaId: m.id })
   const enc = vs.filter((v) => v.status === 'encerrada')
+  const lancs = (await lancamentosDoMes(mes)).filter((l) => l.motoristaId === m.id)
   const a = agregar(enc, cfg.retornoPct)
-  const ac = acerto(enc, cfg.retornoPct)
+  const ac = acerto(enc, cfg.retornoPct, lancs)
   const [pago] = await db.select().from(s.acertos).where(and(eq(s.acertos.motoristaId, m.id), eq(s.acertos.mes, mes)))
   const meses = [0, 1, 2, 3, 4, 5].map((i) => somaMeses(atual, -i))
 
@@ -57,12 +58,13 @@ export default async function Extrato(props: PageProps<'/m/extrato'>) {
       <section className="panel">
         <header>
           <h2>Acerto do mês</h2>
-          {pago ? <span className="chip ok">Pago em {dataLonga(dataDe(pago.pagoEm))}</span> : enc.length ? <span className="chip warn">A receber</span> : null}
+          {pago ? <span className="chip ok">Pago em {dataLonga(dataDe(pago.pagoEm))}</span> : enc.length || lancs.length ? <span className="chip warn">A receber</span> : null}
         </header>
         <div className="list">
           <div><span>Comissões</span><span className="tnum">{reaisC(ac.comissao)}</span></div>
           <div><span>Reembolso de gastos do seu bolso</span><span className="tnum">{reaisC(ac.reembolso)}</span></div>
           <div><span>Adiantamentos recebidos</span><span className="tnum">{reaisC(-ac.adiantamento)}</span></div>
+          {lancs.filter((l) => l.tipo !== 'adiantamento').map((l) => <div key={l.id}><span>{l.tipo === 'acrescimo' ? 'Acréscimo' : 'Desconto'}: {l.descricao}</span><span className="tnum">{reaisC(l.tipo === 'acrescimo' ? l.valor : -l.valor)}</span></div>)}
           <div><b>{ac.saldo >= 0 ? 'Saldo a receber' : 'Saldo a devolver'}</b><b className="tnum" style={{ fontSize: 20, color: ac.saldo >= 0 ? 'var(--good)' : 'var(--bad)' }}>{reaisC(Math.abs(ac.saldo))}</b></div>
         </div>
         <p className="small muted">Só entram gastos já aprovados pelo escritório.</p>
@@ -82,7 +84,7 @@ export default async function Extrato(props: PageProps<'/m/extrato'>) {
                 <p className="small muted">{v.carga} · {num(c.km)} km{v.kmVazio ? ` (${num(v.kmVazio)} vazio)` : ''}{c.consumo ? ` · ${num(c.consumo, 2)} km/l` : ''}</p>
                 <div className="list">
                   <div><span>Frete</span><span className="tnum">{v.frete ? reais(v.frete) : 'a confirmar'}</span></div>
-                  <div><span>Sua comissão ({num(v.comissaoPct, v.comissaoPct % 1 ? 1 : 0)}%)</span><b className="tnum pos">{reais(c.comissao)}</b></div>
+                  <div><span>Sua comissão{v.comissaoValor == null ? ` (${num(v.comissaoPct, v.comissaoPct % 1 ? 1 : 0)}%)` : ''}</span><b className="tnum pos">{reais(c.comissao)}</b></div>
                   {c.perdido > 0 && <div><span>Deixou de ganhar (km vazio)</span><span className="tnum warnc">{reais(c.perdido)}</span></div>}
                   <div><span>Adiantamento</span><span className="tnum">{reais(v.adiantamento)}</span></div>
                 </div>

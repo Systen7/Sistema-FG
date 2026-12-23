@@ -14,7 +14,8 @@ export async function config() {
 async function comDespesas(vs: (typeof s.viagens.$inferSelect)[]): Promise<ViagemCompleta[]> {
   if (!vs.length) return []
   const ds = await db.select().from(s.despesas).where(inArray(s.despesas.viagemId, vs.map((v) => v.id))).orderBy(asc(s.despesas.data), asc(s.despesas.id))
-  return vs.map((v) => ({ ...v, despesas: ds.filter((d) => d.viagemId === v.id) }))
+  const por = Map.groupBy(ds, (d) => d.viagemId)
+  return vs.map((v) => ({ ...v, despesas: por.get(v.id) ?? [] }))
 }
 
 /** Viagens que começaram no mês (AAAA-MM). */
@@ -25,12 +26,14 @@ export async function viagensDoMes(mes: string, filtro?: { motoristaId?: number;
   return comDespesas(await db.select().from(s.viagens).where(and(...conds)).orderBy(desc(s.viagens.inicio), desc(s.viagens.id)))
 }
 
-export async function viagensFiltradas(f: { status?: 'andamento' | 'encerrada'; motoristaId?: number; mes?: string }) {
+/** A tela mostra as 300 mais recentes; os relatórios passam limite null para levar todas. */
+export async function viagensFiltradas(f: { status?: 'andamento' | 'encerrada'; motoristaId?: number; mes?: string }, limite: number | null = 300) {
   const conds = []
   if (f.status) conds.push(eq(s.viagens.status, f.status))
   if (f.motoristaId) conds.push(eq(s.viagens.motoristaId, f.motoristaId))
   if (f.mes) conds.push(gte(s.viagens.inicio, f.mes + '-01'), lt(s.viagens.inicio, somaMeses(f.mes, 1) + '-01'))
-  return comDespesas(await db.select().from(s.viagens).where(conds.length ? and(...conds) : undefined).orderBy(desc(s.viagens.inicio), desc(s.viagens.id)).limit(300))
+  const q = db.select().from(s.viagens).where(conds.length ? and(...conds) : undefined).orderBy(desc(s.viagens.inicio), desc(s.viagens.id))
+  return comDespesas(await (limite ? q.limit(limite) : q))
 }
 
 export async function todasEncerradas() {
@@ -66,9 +69,11 @@ export const pneus = () => db.select().from(s.pneus).orderBy(asc(s.pneus.caminha
 export const dispensados = async () => new Set((await db.select().from(s.alertasDispensados)).map((x) => x.chave))
 export const acertosDoMes = (mes: string) => db.select().from(s.acertos).where(eq(s.acertos.mes, mes))
 
-/** Meses com viagens, do mais recente ao mais antigo, sempre incluindo o mês atual. */
+export const lancamentosDoMes = (mes: string) => db.select().from(s.lancamentosAcerto).where(eq(s.lancamentosAcerto.mes, mes)).orderBy(asc(s.lancamentosAcerto.id))
+
+/** Meses com viagens ou valores avulsos no acerto, do mais recente ao mais antigo, sempre incluindo o mês atual. */
 export async function mesesDisponiveis(atual: string) {
-  const r = await db.execute<{ m: string }>(sql`SELECT DISTINCT to_char(inicio, 'YYYY-MM') AS m FROM viagens ORDER BY m DESC LIMIT 24`)
+  const r = await db.execute<{ m: string }>(sql`SELECT to_char(inicio, 'YYYY-MM') AS m FROM viagens UNION SELECT mes FROM lancamentos_acerto ORDER BY m DESC LIMIT 24`)
   const ms = new Set<string>([atual, ...Array.from(r as unknown as { m: string }[]).map((x) => x.m)])
   return [...ms].filter((m) => m <= atual).sort().reverse()
 }

@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import { config, todasEncerradas } from '@/lib/dados'
 import { calcViagem } from '@/lib/calc'
 import { num, reais } from '@/lib/format'
@@ -6,6 +7,7 @@ import { Cabecalho, Valor, Vazio } from '../ui'
 export const metadata = { title: 'Rotas' }
 
 export default async function Rotas() {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const cfg = await config()
   const vs = await todasEncerradas()
   const m = new Map<string, { k: string; n: number; frete: number; km: number; vazio: number; lucro: number; diesel: number; litros: number }>()

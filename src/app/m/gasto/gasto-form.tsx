@@ -35,8 +35,9 @@ export function GastoForm({ motoristaId, viagemId, rota, hoje: hojeServidor, ini
   const [semFoto, setSemFoto] = useState(false)
   const [erro, setErro] = useState('')
   const [enviando, setEnviando] = useState(false)
-  const [feito, setFeito] = useState<null | 'enviado' | 'na-fila'>(null)
+  const [feito, setFeito] = useState<null | 'enviado' | 'na-fila' | 'sem-sessao'>(null)
   const [apagar, setApagar] = useState(false)
+  const idRef = useRef('') // o mesmo id até o gasto sair da tela: tentar de novo não duplica
   const valorRef = useRef<HTMLInputElement>(null)
   const camRef = useRef<HTMLInputElement>(null)
 
@@ -66,6 +67,7 @@ export function GastoForm({ motoristaId, viagemId, rota, hoje: hojeServidor, ini
       if (!confirm(`Deu R$ ${num(precoLitro, 2)} por litro. Os números estão certos?`)) return
     }
     if (!pago) return setErro('Diga quem pagou.')
+    if (outroDia && (data < inicio || data > hoje)) return setErro('A data precisa estar entre o início da viagem e hoje.')
     setEnviando(true)
     try {
       if (editar) {
@@ -84,12 +86,12 @@ export function GastoForm({ motoristaId, viagemId, rota, hoje: hojeServidor, ini
         return
       }
       const r = await enviarGasto({
-        clientId: novoId(), motoristaId, viagemId, tipo, valor: String(valor / 100), litros: tipo === 'Diesel' ? litros : undefined,
+        clientId: (idRef.current ||= novoId()), motoristaId, viagemId, tipo, valor: String(valor / 100), litros: tipo === 'Diesel' ? litros : undefined,
         kmAbastecimento: tipo === 'Diesel' ? km : undefined, obs, pagoPor: pago, data: outroDia ? data : hojeLocal(), foto, criadoEm: Date.now(),
       })
       if (r.estado === 'erro') return setErro(r.erro)
       navigator.vibrate?.(r.estado === 'enviado' ? 40 : [40, 60, 40])
-      setFeito(r.estado)
+      setFeito(r.estado === 'na-fila' && r.semSessao ? 'sem-sessao' : r.estado)
       // Sem sinal, não recarrega a tela: a tentativa falharia e o navegador mostraria a página de erro.
       if (r.estado === 'enviado') router.refresh()
     } finally {
@@ -111,19 +113,20 @@ export function GastoForm({ motoristaId, viagemId, rota, hoje: hojeServidor, ini
 
   const recomecar = () => {
     setTipo(null); setValor(0); setLitros(''); setKm(''); setObs(''); setPago(null); setData(hoje); setOutroDia(false)
-    setFoto(null); setFotoUrl(null); setFeito(null); setErro('')
+    setFoto(null); setFotoUrl(null); setFeito(null); setErro(''); idRef.current = ''
     window.scrollTo({ top: 0 })
   }
 
   if (feito) return (
     <div className="ok-grande">
-      <div className="circ" style={feito === 'na-fila' ? { background: 'var(--y-soft)', color: 'var(--run-ink)' } : undefined}>
+      <div className="circ" style={feito !== 'enviado' ? { background: 'var(--y-soft)', color: 'var(--run-ink)' } : undefined}>
         {feito === 'enviado' ? <Check className="ico" /> : <CloudOff className="ico" />}
       </div>
       <h1>{feito === 'enviado' ? 'Gasto enviado' : 'Guardado no celular'}</h1>
       <p className="muted" style={{ maxWidth: '32ch' }}>
         {feito === 'enviado'
           ? `${NOME_TIPO[tipo!]} de R$ ${num(valor / 100, 2)} foi para o escritório aprovar.`
+          : feito === 'sem-sessao' ? 'Sua sessão expirou. O gasto fica guardado neste celular e é enviado sozinho quando você entrar de novo. Não precisa lançar de novo.'
           : 'Você está sem sinal. O gasto fica guardado e é enviado sozinho quando a internet voltar. Não precisa lançar de novo.'}
       </p>
       <div className="stack" style={{ width: '100%', marginTop: 12 }}>

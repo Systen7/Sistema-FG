@@ -50,7 +50,8 @@ export function calcAlertas(
   for (const m of d.mdfes ?? []) {
     const idade = dias(m.emitidoEm, hoje)
     if (m.viagemEncerrada || idade > 30) out.push({
-      chave: `mdfe${m.id}`, ordem: -1, urgente: true, texto: `MDF-e nº ${m.numero} ainda aberto`,
+      // chave própria para o aviso por prazo: dispensá-lo não esconde o aviso de quando a viagem terminar
+      chave: `mdfe${m.id}${m.viagemEncerrada ? '' : ':prazo'}`, ordem: -1, urgente: true, texto: `MDF-e nº ${m.numero} ainda aberto`,
       detalhe: m.viagemEncerrada ? `a viagem ${m.viagemId} já terminou; encerre no seu emissor` : `emitido há ${idade} dias; encerre no seu emissor`,
       link: m.viagemId ? `/admin/viagens/${m.viagemId}` : '/admin/documentos?ver=abertos',
     })

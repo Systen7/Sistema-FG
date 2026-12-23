@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { config, caminhoes, pneus } from '@/lib/dados'
 import { EIXOS } from '@/lib/pneus'
@@ -11,6 +12,7 @@ import { salvarPneu, trocarPneu } from '../actions'
 export const metadata = { title: 'Pneus' }
 
 export default async function Pneus(props: PageProps<'/admin/pneus'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const [cfg, cs, todos] = await Promise.all([config(), caminhoes(), pneus()])
   const cam = cs.find((c) => c.id === Number(sp.caminhao)) ?? cs[0]

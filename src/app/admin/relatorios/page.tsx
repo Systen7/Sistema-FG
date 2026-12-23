@@ -1,4 +1,5 @@
-import { FileSpreadsheet } from 'lucide-react'
+import { exigirAdmin } from '@/lib/auth'
+import { FileText } from 'lucide-react'
 import { mesesDisponiveis } from '@/lib/dados'
 import { mesAtual, nomeMes } from '@/lib/datas'
 import { Cabecalho } from '../ui'
@@ -14,10 +15,11 @@ const TIPOS = [
 ] as const
 
 export default async function Relatorios() {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const meses = await mesesDisponiveis(mesAtual())
   return (
     <>
-      <Cabecalho titulo="Relatórios" texto="Baixe os dados em planilha (abre no Excel e no Google Planilhas) para a contabilidade ou para análises próprias." />
+      <Cabecalho titulo="Relatórios" texto="Baixe em PDF, pronto para imprimir ou mandar para a contabilidade." />
       <div className="cols">
         {TIPOS.map(([k, t, d]) => (
           <section key={k} className="panel">
@@ -29,7 +31,7 @@ export default async function Relatorios() {
                 {k !== 'acerto' && <option value="">Todos os meses</option>}
                 {meses.map((m) => <option key={m} value={m}>{nomeMes(m)}</option>)}
               </select>
-              <button className="btn pri"><FileSpreadsheet className="ico" />Baixar planilha</button>
+              <button className="btn pri"><FileText className="ico" />Baixar PDF</button>
             </form>
           </section>
         ))}
