@@ -21,7 +21,8 @@ export type DocLido = {
   placa: string | null
   chavesCte: string[]
 }
-export type EventoLido = { tipo: 'evento'; doc: 'cte' | 'mdfe'; chave: string; evento: 'encerramento' | 'cancelamento'; em: Date; aceito: boolean }
+export type EventoLido = { tipo: 'evento'; doc: 'cte' | 'mdfe'; chave: string; evento: 'encerramento' | 'cancelamento'; em: Date; retorno: 'aceito' | 'rejeitado' | 'sem_retorno' }
+export type SituacaoDoc = DocLido['situacao'] | 'encerrado'
 export type Leitura = ({ tipo: 'cte' | 'mdfe' } & DocLido) | EventoLido | { tipo: 'erro'; erro: string }
 
 const parser = new XMLParser({
@@ -42,7 +43,9 @@ const txt = (x: unknown): string | null => {
   return s || null
 }
 const lista = <T,>(x: unknown): T[] => (Array.isArray(x) ? (x as T[]) : x == null ? [] : [x as T])
-const centavos = (x: unknown) => { const v = Number(txt(x)); return Number.isFinite(v) ? Math.round(v * 100) : null }
+const centavos = (x: unknown) => { const t = txt(x), v = Number(t); return t && Number.isFinite(v) ? Math.round(v * 100) : null }
+const inteiro = (x: unknown) => { const t = txt(x); return t && /^\d+$/.test(t) ? Number(t) : NaN }
+const MAX_INT = 2_147_483_647 // maior valor que cabe nas colunas do banco
 
 /** Confere o dígito verificador (módulo 11) de uma chave de acesso de 44 dígitos. */
 export function chaveValida(chave: string): boolean {
@@ -77,6 +80,15 @@ function situacaoProt(prot: No): { situacao: DocLido['situacao']; protocolo: str
   return { situacao: 'sem_protocolo', protocolo: null }
 }
 
+/** Recusa com mensagem clara o documento sem número, série ou data de emissão legíveis, ou com valor absurdo. */
+function conferir(d: DocLido): Leitura {
+  const qual = d.tipo === 'cte' ? 'CT-e' : 'MDF-e'
+  const falta = !(d.numero > 0 && d.numero <= MAX_INT) ? 'o número' : !(d.serie >= 0 && d.serie <= MAX_INT) ? 'a série' : Number.isNaN(d.emitidoEm.getTime()) ? 'a data de emissão' : null
+  if (falta) return { tipo: 'erro', erro: `Não consegui ler ${falta} no XML do ${qual}. Baixe o arquivo de novo no seu emissor.` }
+  if (d.valor != null && (d.valor < 0 || d.valor > MAX_INT)) return { tipo: 'erro', erro: `O valor do ${qual} nº ${d.numero} no XML está fora do limite aceito. Confira o arquivo no seu emissor.` }
+  return d
+}
+
 function lerCte(raiz: No, prot: No): Leitura {
   const inf = no(no(raiz.CTe).infCte ?? raiz.infCte)
   const chave = (txt(inf['@Id']) ?? '').replace(/^CTe/, '') || txt(no(prot.infProt).chCTe) || ''
@@ -85,15 +97,15 @@ function lerCte(raiz: No, prot: No): Leitura {
   const norm = no(inf.infCTeNorm), carga = no(norm.infCarga)
   const qs = lista<No>(carga.infQ)
   const q = qs.find((x) => /PESO/i.test(txt(x.tpMed) ?? '') && peso(x.cUnid, x.qCarga)) ?? qs.find((x) => peso(x.cUnid, x.qCarga))
-  return {
+  return conferir({
     tipo: 'cte', chave,
-    numero: Number(txt(ide.nCT)), serie: Number(txt(ide.serie) ?? 0), emitidoEm: new Date(txt(ide.dhEmi) ?? ''),
+    numero: inteiro(ide.nCT), serie: inteiro(ide.serie ?? '0'), emitidoEm: new Date(txt(ide.dhEmi) ?? ''),
     ...situacaoProt(prot),
     emitente: txt(no(inf.emit).xNome), remetente: txt(no(inf.rem).xNome), destinatario: txt(no(inf.dest).xNome),
     origem: cidade(ide.xMunIni, ide.UFIni), destino: cidade(ide.xMunFim, ide.UFFim),
     produto: txt(carga.proPred), pesoKg: q ? peso(q.cUnid, q.qCarga) : null,
     valor: centavos(no(inf.vPrest).vTPrest), placa: null, chavesCte: [],
-  }
+  })
 }
 
 function lerMdfe(raiz: No, prot: No): Leitura {
@@ -105,16 +117,16 @@ function lerMdfe(raiz: No, prot: No): Leitura {
   const descargas = lista<No>(no(inf.infDoc).infMunDescarga)
   const carrega = lista<No>(ide.infMunCarrega)[0]
   const tot = no(inf.tot)
-  return {
+  return conferir({
     tipo: 'mdfe', chave,
-    numero: Number(txt(ide.nMDF)), serie: Number(txt(ide.serie) ?? 0), emitidoEm: new Date(txt(ide.dhEmi) ?? ''),
+    numero: inteiro(ide.nMDF), serie: inteiro(ide.serie ?? '0'), emitidoEm: new Date(txt(ide.dhEmi) ?? ''),
     ...situacaoProt(prot),
     emitente: txt(no(inf.emit).xNome), remetente: null, destinatario: null,
     origem: cidade(carrega?.xMunCarrega, ide.UFIni), destino: cidade(descargas[descargas.length - 1]?.xMunDescarga, ide.UFFim),
     produto: txt(no(inf.prodPred).xProd), pesoKg: peso(tot.cUnid, tot.qCarga), valor: centavos(tot.vCarga),
     placa: (txt(no(rodo.veicTracao).placa) ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '') || null,
     chavesCte: descargas.flatMap((d) => lista<No>(d.infCTe).map((c) => txt(c.chCTe)).filter((x): x is string => !!x)),
-  }
+  })
 }
 
 function lerEvento(raiz: No, doc: 'cte' | 'mdfe'): Leitura {
@@ -125,8 +137,39 @@ function lerEvento(raiz: No, doc: 'cte' | 'mdfe'): Leitura {
   const evento = tp === '110112' ? 'encerramento' : tp === '110111' ? 'cancelamento' : null
   if (!evento) return { tipo: 'erro', erro: `Evento ${tp ?? 'desconhecido'} não é encerramento nem cancelamento; nada a fazer.` }
   if (!chaveValida(chave)) return { tipo: 'erro', erro: 'Chave inválida no evento.' }
+  if (evento === 'encerramento' && doc === 'cte') return { tipo: 'erro', erro: 'CT-e não tem encerramento, só o MDF-e; nada a fazer.' }
+  const em = new Date(txt(ev.dhEvento) ?? txt(ret.dhRegEvento) ?? '')
+  if (Number.isNaN(em.getTime())) return { tipo: 'erro', erro: `O evento de ${evento} está com a data em branco ou inválida. Baixe o arquivo de novo no seu emissor.` }
+  // 134 = registrado com alerta (CT-e), 135 = registrado e vinculado, 136 = registrado sem vínculo. Sem cStat é só o pedido: a SEFAZ ainda não confirmou.
   const cStat = txt(ret.cStat)
-  return { tipo: 'evento', doc, chave, evento, em: new Date(txt(ev.dhEvento) ?? Date.now()), aceito: !cStat || cStat === '135' || cStat === '136' }
+  return { tipo: 'evento', doc, chave, evento, em, retorno: !cStat ? 'sem_retorno' : ['134', '135', '136'].includes(cStat) ? 'aceito' : 'rejeitado' }
+}
+
+/** O XML é de um evento? Usado para processar os eventos depois dos documentos do mesmo envio. */
+export const ehEvento = (xml: string) => /<(?:\w+:)?(?:procEvento|evento)(?:CTe|MDFe)[\s>]/.test(xml)
+
+/** Reimportação: o XML novo só vale se não for pior que o guardado (sem protocolo nunca substitui um com situação conhecida). */
+export function reimportar(atual: SituacaoDoc, novo: DocLido['situacao']): { manterAtual: boolean; situacao: SituacaoDoc } {
+  if (atual === 'sem_protocolo') return { manterAtual: false, situacao: novo }
+  if (novo === 'sem_protocolo') return { manterAtual: true, situacao: atual }
+  // o XML original autorizado não desfaz um encerramento/cancelamento
+  return { manterAtual: false, situacao: novo === 'autorizado' ? atual : novo }
+}
+
+/** Por que o documento não pode ser encerrado (evento ou botão) ou reaberto; null se pode. */
+export function impedeEncerrar(d: { tipo: 'cte' | 'mdfe'; situacao: SituacaoDoc }): string | null {
+  return d.tipo !== 'mdfe' ? 'CT-e não tem encerramento, só o MDF-e.' : d.situacao === 'cancelado' ? 'O MDF-e está cancelado e não pode ser encerrado.' : null
+}
+export function impedeReabrir(d: { tipo: 'cte' | 'mdfe'; situacao: SituacaoDoc }): string | null {
+  return d.tipo !== 'mdfe' ? 'CT-e não tem encerramento, só o MDF-e.' : d.situacao === 'cancelado' ? 'O MDF-e está cancelado e não pode ser reaberto.' : d.situacao !== 'encerrado' ? 'O MDF-e não está encerrado.' : null
+}
+
+/** A mesma placa nos dois padrões: na troca para o Mercosul só o 5º caractere muda (ABC1234 = ABC1C34). */
+export function placasEquivalentes(placa: string): string[] {
+  const m = placa.match(/^([A-Z]{3}\d)([0-9A-J])(\d{2})$/)
+  if (!m) return [placa]
+  const outra = /\d/.test(m[2]) ? 'ABCDEFGHIJ'[Number(m[2])] : String('ABCDEFGHIJ'.indexOf(m[2]))
+  return [placa, m[1] + outra + m[3]]
 }
 
 /** Lê o XML de um CT-e, MDF-e ou evento. Aceita o arquivo "proc" (com protocolo) ou só o documento. */

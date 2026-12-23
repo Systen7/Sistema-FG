@@ -3,21 +3,15 @@ import { cookies } from 'next/headers'
 import { redirect } from 'next/navigation'
 import { SignJWT, jwtVerify } from 'jose'
 import bcrypt from 'bcryptjs'
-import { eq } from 'drizzle-orm'
+import { eq, sql } from 'drizzle-orm'
 import { db, schema } from '@/db'
 
-import { COOKIE_NOME } from './token-edge'
+import { COOKIE_NOME, segredo } from './token-edge'
 export const COOKIE = COOKIE_NOME
 const DIA = 86400
 const DURACAO = { motorista: 180 * DIA, admin: 30 * DIA }
 
 export type Sessao = { tipo: 'admin' | 'motorista'; id: number; v: number }
-
-function segredo() {
-  const s = process.env.SESSION_SECRET
-  if (!s || s.length < 24) throw new Error('Defina SESSION_SECRET no ambiente (pelo menos 24 caracteres).')
-  return new TextEncoder().encode(s)
-}
 
 export async function assinar(s: Sessao) {
   return new SignJWT({ ...s }).setProtectedHeader({ alg: 'HS256' }).setIssuedAt().setExpirationTime(Math.floor(Date.now() / 1000) + DURACAO[s.tipo]).sign(segredo())
@@ -80,18 +74,23 @@ export const confere = (s: string, h: string) => bcrypt.compare(s, h)
 
 // Bloqueio após tentativas erradas: 5 erros seguidos travam por 15 minutos.
 const LIMITE = 5, BLOQUEIO_MIN = 15
-export async function bloqueado(chave: string): Promise<number> {
-  const [t] = await db.select().from(schema.tentativasLogin).where(eq(schema.tentativasLogin.chave, chave))
-  if (t?.bloqueadoAte && t.bloqueadoAte > new Date()) return Math.ceil((t.bloqueadoAte.getTime() - Date.now()) / 60000)
-  return 0
-}
-export async function registrarFalha(chave: string) {
-  const [t] = await db.select().from(schema.tentativasLogin).where(eq(schema.tentativasLogin.chave, chave))
-  const falhas = (t?.bloqueadoAte && t.bloqueadoAte <= new Date() ? 0 : t?.falhas ?? 0) + 1
-  const bloqueadoAte = falhas >= LIMITE ? new Date(Date.now() + BLOQUEIO_MIN * 60000) : null
-  await db.insert(schema.tentativasLogin).values({ chave, falhas, bloqueadoAte })
-    .onConflictDoUpdate({ target: schema.tentativasLogin.chave, set: { falhas: bloqueadoAte ? 0 : falhas, bloqueadoAte } })
-  return LIMITE - falhas
+/**
+ * Conta a tentativa ANTES de conferir o PIN ou a senha, num comando só: pedidos ao mesmo tempo não passam do limite.
+ * espera > 0: bloqueado, não confira nada. Se a senha estiver certa, chame limparFalhas.
+ */
+export async function reservarTentativa(chave: string): Promise<{ espera: number; restam: number }> {
+  const t = schema.tentativasLogin
+  const [r] = await db.insert(t).values({ chave, falhas: 1 }).onConflictDoUpdate({
+    target: t.chave,
+    set: {
+      falhas: sql`case when ${t.bloqueadoAte} is null then ${t.falhas} + 1 else 1 end`,
+      bloqueadoAte: sql`case when ${t.bloqueadoAte} is null and ${t.falhas} + 1 >= ${LIMITE} then now() + ${BLOQUEIO_MIN} * interval '1 minute' end`,
+    },
+    setWhere: sql`${t.bloqueadoAte} is null or ${t.bloqueadoAte} <= now()`,
+  }).returning({ falhas: t.falhas })
+  if (r) return { espera: 0, restam: Math.max(0, LIMITE - r.falhas) }
+  const [b] = await db.select().from(t).where(eq(t.chave, chave))
+  return { espera: Math.max(1, Math.ceil(((b?.bloqueadoAte?.getTime() ?? 0) - Date.now()) / 60000)), restam: 0 }
 }
 export async function limparFalhas(chave: string) {
   await db.delete(schema.tentativasLogin).where(eq(schema.tentativasLogin.chave, chave))

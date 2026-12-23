@@ -60,6 +60,8 @@ export const viagens = pgTable('viagens', {
   frete: integer('frete').notNull(),
   // Percentual gravado no início: mudar a comissão do motorista depois não altera viagens antigas.
   comissaoPct: decimal('comissao_pct').notNull(),
+  // Comissão digitada em reais pelo escritório (centavos). Vazio = calculada pelo percentual.
+  comissaoValor: integer('comissao_valor'),
   adiantamento: integer('adiantamento').notNull().default(0),
   inicio: date('inicio').notNull(),
   fim: date('fim'),
@@ -201,6 +203,19 @@ export const acertos = pgTable('acertos', {
   pagoEm: timestamp('pago_em', { withTimezone: true }).defaultNow().notNull(),
 }, (t) => [uniqueIndex('acerto_mes_motorista').on(t.motoristaId, t.mes)])
 
+export const tipoLancamento = pgEnum('tipo_lancamento', ['adiantamento', 'desconto', 'acrescimo'])
+
+// Valores do acerto que não pertencem a uma viagem: adiantamento avulso e desconto diminuem o saldo; acréscimo aumenta.
+export const lancamentosAcerto = pgTable('lancamentos_acerto', {
+  id: serial('id').primaryKey(),
+  motoristaId: integer('motorista_id').notNull().references(() => motoristas.id),
+  mes: text('mes').notNull(), // AAAA-MM
+  tipo: tipoLancamento('tipo').notNull(),
+  descricao: text('descricao').notNull(),
+  valor: integer('valor').notNull(), // sempre positivo; o tipo define o sinal
+  criadoEm: timestamp('criado_em', { withTimezone: true }).defaultNow().notNull(),
+}, (t) => [index('lancamentos_acerto_idx').on(t.motoristaId, t.mes)])
+
 export const linksAcesso = pgTable('links_acesso', {
   id: serial('id').primaryKey(),
   tokenHash: text('token_hash').notNull().unique(),
@@ -235,4 +250,5 @@ export type Apolice = typeof apolices.$inferSelect
 export type CustoFixo = typeof custosFixos.$inferSelect
 export type Lembrete = typeof lembretes.$inferSelect
 export type Configuracao = typeof configuracao.$inferSelect
+export type LancamentoAcerto = typeof lancamentosAcerto.$inferSelect
 export type Documento = typeof documentos.$inferSelect

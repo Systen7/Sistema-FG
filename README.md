@@ -4,7 +4,7 @@ Gestão de viagens, despesas e frota da transportadora. É **um sistema só**, c
 
 | Quem | Endereço | O que faz |
 | --- | --- | --- |
-| **Escritório (administrador)** | `/admin` | Vê e corrige tudo: viagens, cargas, fretes, despesas com foto do comprovante, lucro por viagem, motorista, caminhão e rota, acerto dos motoristas, frota, pneus, seguros, alertas e relatórios em planilha. |
+| **Escritório (administrador)** | `/admin` | Vê e corrige tudo: viagens, cargas, fretes, despesas com foto do comprovante, lucro por viagem, motorista, caminhão e rota, acerto dos motoristas, frota, pneus, seguros, alertas e relatórios em PDF. |
 | **Motorista** | `/m` | App simples para celular: inicia a viagem, lança gastos (com foto) e encerra. Vê só as próprias viagens e o extrato de comissão. Tudo cai na hora no painel do escritório. |
 
 ## Como o motorista entra (sem complicação)
@@ -32,17 +32,17 @@ O sistema não emite documentos fiscais: eles continuam sendo emitidos no seu em
 - **Motorista:** vê no celular o MDF-e e os CT-e da viagem atual, com a chave para mostrar na fiscalização e o PDF.
 - **Encerramento:** importe o XML do evento de encerramento (ou clique em "Encerrado"). Um MDF-e aberto com a viagem já terminada, ou aberto há mais de 30 dias, vira **alerta urgente**. O XML do evento de cancelamento marca o documento como cancelado.
 - **Conferência:** avisa quando o frete da viagem é diferente da soma dos CT-e (com um botão para corrigir), quando a placa do MDF-e não é a do caminhão da viagem e quando uma viagem encerrada está sem CT-e.
-- **Planilha:** em Relatórios, a lista de documentos com chave, situação e viagem.
+- **PDF para a contabilidade:** em Relatórios, a lista de documentos com chave, situação e viagem.
 
 ## Regras de cálculo
 
 Todo cálculo é feito no servidor. Os valores ficam em centavos, sem erro de arredondamento.
 
 - **Lucro da viagem** = frete − despesas (menos as recusadas) − comissão.
-- **Comissão** = frete × % do motorista **gravado no início da viagem**. Mudar a comissão depois não altera viagens antigas.
+- **Comissão** = frete × % do motorista **gravado no início da viagem**, ou o valor em reais digitado em **Comissões e adiantamentos**. Mudar a comissão depois não altera viagens antigas.
 - **Lucro líquido do mês** = lucro das viagens − manutenção − seguros − custos fixos. No mês corrente, seguros e fixos entram proporcionais aos dias corridos.
 - **Deixou de ganhar** = km vazio × (frete ÷ km carregado) × % de frete de retorno (ajustável) × % de comissão.
-- **Acerto** = comissões + reembolsos (gastos pagos do bolso e aprovados) − adiantamentos.
+- **Acerto** = comissões + reembolsos (gastos pagos do bolso e aprovados) + acréscimos − adiantamentos − descontos. Acréscimos e descontos avulsos mudam só o acerto, não o lucro.
 - **Aprovação:** gasto lançado pelo motorista entra como *pendente*. Se ele corrigir um gasto já aprovado, o gasto volta para aprovação.
 
 ## Segurança
@@ -129,7 +129,7 @@ src/
     acesso/[token] link de acesso enviado pelo WhatsApp
     m/             app do motorista
     admin/         área do escritório
-    api/           envio de gastos do motorista, fotos e exportação de planilhas
+    api/           envio de gastos do motorista, fotos e relatórios em PDF
   db/schema.ts     tabelas do banco
   lib/calc.ts      regras de cálculo (funções puras, com testes)
   lib/alertas.ts   vencimentos e avisos

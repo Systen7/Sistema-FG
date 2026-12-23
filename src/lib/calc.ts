@@ -1,5 +1,5 @@
 // Regras de cálculo do sistema. Funções puras: recebem os dados e devolvem números (dinheiro em centavos).
-import type { Viagem, Despesa, Manutencao, Apolice, CustoFixo } from '@/db/schema'
+import type { Viagem, Despesa, Manutencao, Apolice, CustoFixo, LancamentoAcerto } from '@/db/schema'
 import { diasNoMes } from './datas'
 
 export type ViagemCompleta = Viagem & { despesas: Despesa[] }
@@ -10,6 +10,9 @@ export interface CalcViagem {
   reembolso: number; lucro: number; consumo: number | null; pendentes: number
 }
 
+/** Comissão em centavos: o valor digitado pelo escritório vale sobre o percentual. */
+export const comissaoDe = (v: Pick<Viagem, 'frete' | 'comissaoPct' | 'comissaoValor'>) => v.comissaoValor ?? Math.round((v.frete * v.comissaoPct) / 100)
+
 export function calcViagem(v: ViagemCompleta, retornoPct: number): CalcViagem {
   const validas = v.despesas.filter((e) => e.status !== 'recusada')
   const soma = (f: (e: Despesa) => boolean) => validas.filter(f).reduce((s, e) => s + e.valor, 0)
@@ -17,7 +20,7 @@ export function calcViagem(v: ViagemCompleta, retornoPct: number): CalcViagem {
   const diesel = soma((e) => e.tipo === 'Diesel')
   const pedagio = soma((e) => e.tipo === 'Pedágio')
   const litros = validas.reduce((s, e) => s + (e.litros ?? 0), 0)
-  const comissao = Math.round((v.frete * v.comissaoPct) / 100)
+  const comissao = comissaoDe(v)
   const km = v.kmFinal != null ? v.kmFinal - v.kmInicial : null
   const kmCarregado = km != null ? km - v.kmVazio : null
   // "Deixou de ganhar": comissão que o motorista teria sobre um frete de retorno nos km rodados vazios.
@@ -74,8 +77,10 @@ export function resultadoGeral(
   return { ...a, manutencao, seguros, fixos: fx, custo, lucro: a.frete - custo }
 }
 
-/** Acerto do motorista no mês: comissões + reembolsos − adiantamentos. */
-export function acerto(vs: ViagemCompleta[], retornoPct: number) {
+/** Acerto do motorista no mês: comissões + reembolsos + acréscimos − adiantamentos − descontos. */
+export function acerto(vs: ViagemCompleta[], retornoPct: number, lancamentos: Pick<LancamentoAcerto, 'tipo' | 'valor'>[] = []) {
   const a = agregar(vs, retornoPct)
-  return { viagens: a.n, comissao: a.comissao, reembolso: a.reembolso, adiantamento: a.adiantamento, saldo: a.comissao + a.reembolso - a.adiantamento }
+  const soma = (t: LancamentoAcerto['tipo']) => lancamentos.filter((l) => l.tipo === t).reduce((s, l) => s + l.valor, 0)
+  const adiantamento = a.adiantamento + soma('adiantamento'), acrescimo = soma('acrescimo'), desconto = soma('desconto')
+  return { viagens: a.n, comissao: a.comissao, reembolso: a.reembolso, adiantamento, acrescimo, desconto, saldo: a.comissao + a.reembolso + acrescimo - adiantamento - desconto }
 }

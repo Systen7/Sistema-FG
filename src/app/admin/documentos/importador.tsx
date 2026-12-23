@@ -9,6 +9,8 @@ type Res = NonNullable<NonNullable<EstadoImport>['resultados']>
 
 // A Vercel aceita até 4,5 MB por envio: os arquivos vão em lotes menores que isso.
 const LOTE = 3.8 * 1024 * 1024
+// Documentos primeiro, depois eventos, depois PDF: assim nenhum lote chega antes do XML de que depende.
+const ordem = async (f: File) => /\.pdf$/i.test(f.name) ? 2 : f.size < 1024 * 1024 && /<(?:\w+:)?(?:procEvento|evento)(?:CTe|MDFe)[\s>]/.test(await f.text()) ? 1 : 0
 
 /** Área para soltar ou escolher os XML (CT-e, MDF-e, eventos) e PDF (DACTE/DAMDFE) gerados pelo emissor. */
 export function Importador({ acao, compacto = false }: { acao: Acao; compacto?: boolean }) {
@@ -20,17 +22,21 @@ export function Importador({ acao, compacto = false }: { acao: Acao; compacto?: 
   const [erro, setErro] = useState('')
 
   const enviar = async (lista: FileList | File[]) => {
-    const arquivos = [...lista].filter((f) => f.size > 0)
-    if (!arquivos.length) return
+    const escolhidos = [...lista].filter((f) => f.size > 0)
+    if (!escolhidos.length) return
     setEnviando(true); setErro(''); setRes([])
-    const lotes: File[][] = [[]]
-    let tam = 0
-    for (const f of arquivos) {
-      if (tam + f.size > LOTE && lotes[lotes.length - 1].length) { lotes.push([]); tam = 0 }
-      lotes[lotes.length - 1].push(f); tam += f.size
-    }
-    const todos: Res = []
+    const todos: Res = escolhidos.filter((f) => f.size > LOTE).map((f) => ({ arquivo: f.name, ok: false, mensagem: 'Arquivo grande demais: o limite é 3 MB para PDF e 1 MB para XML.' }))
+    setRes([...todos])
     try {
+      const pesos = await Promise.all(escolhidos.filter((f) => f.size <= LOTE).map(async (f) => ({ f, p: await ordem(f) })))
+      const arquivos = pesos.sort((a, b) => a.p - b.p).map((x) => x.f)
+      const lotes: File[][] = [[]]
+      let tam = 0
+      for (const f of arquivos) {
+        if ((tam + f.size > LOTE || lotes[lotes.length - 1].length >= 50) && lotes[lotes.length - 1].length) { lotes.push([]); tam = 0 }
+        lotes[lotes.length - 1].push(f); tam += f.size
+      }
+      if (!arquivos.length) return
       for (const l of lotes) {
         const fd = new FormData()
         l.forEach((f) => fd.append('arquivos', f))

@@ -1,3 +1,4 @@
+import { exigirAdmin } from '@/lib/auth'
 import Link from 'next/link'
 import { Plus } from 'lucide-react'
 import { config, caminhoes, manutencoes, viagensDoMes, mesesDisponiveis, motoristas } from '@/lib/dados'
@@ -12,6 +13,7 @@ import { salvarCaminhao, excluirCaminhao, salvarManutencao, excluirManutencao } 
 export const metadata = { title: 'Frota e manutenção' }
 
 export default async function Frota(props: PageProps<'/admin/frota'>) {
+  await exigirAdmin() // o layout não roda de novo ao trocar de aba
   const sp = await props.searchParams
   const H = hoje(), atual = mesAtual()
   const mes = mesValido(sp.mes) && sp.mes <= atual ? sp.mes : atual

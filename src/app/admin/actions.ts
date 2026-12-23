@@ -3,13 +3,16 @@ import { redirect } from 'next/navigation'
 import { revalidatePath } from 'next/cache'
 import { and, eq, ne, sql } from 'drizzle-orm'
 import { db, schema as s } from '@/db'
-import { exigirAdmin, hash, confere } from '@/lib/auth'
+import { exigirAdmin, hash, confere, iniciarSessao, limparFalhas, reservarTentativa } from '@/lib/auth'
 import { novoLink } from '@/lib/acesso'
 import { apagarArquivos } from '@/lib/armazenamento'
 import { ligarDocumento } from '@/lib/documentos'
 import { registrar } from '@/lib/audit'
+import { config, lancamentosDoMes, viagensDoMes } from '@/lib/dados'
+import { acerto } from '@/lib/calc'
+import { mesValido } from '@/lib/datas'
+import { reaisC, soDigitos } from '@/lib/format'
 import { gerarPneus, SULCO_NOVO, CUSTO_PNEU_NOVO } from '@/lib/pneus'
-import { soDigitos } from '@/lib/format'
 import type { Estado } from '@/components/form-modal'
 import {
   ErroCampo, ler, camposMotorista, camposCaminhao, camposViagem, camposDespesa, camposManutencao, camposPneu, camposApolice, camposFixo, camposLembrete,
@@ -44,6 +47,16 @@ const opcoesCaminhoes = async (): Promise<[string, string][]> => (await db.selec
 const opcoesMotoristas = async (): Promise<[string, string][]> => (await db.select().from(s.motoristas)).map((m) => [String(m.id), m.nome])
 const placa = (p: unknown) => String(p ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 
+/** Confere limites que o banco recusaria com erro 500 (data que não existe, número grande demais). */
+const confereData = (v: unknown, rotulo: string) => {
+  if (v == null) return
+  const d = new Date(v + 'T12:00:00Z'), ano = Number(String(v).slice(0, 4))
+  if (isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v || ano < 1950 || ano > 2100) throw new ErroCampo(`Data inválida em "${rotulo}".`)
+}
+const confereFaixa = (v: unknown, min: number, max: number, rotulo: string) => {
+  if (v != null && !(Number(v) >= min && Number(v) <= max)) throw new ErroCampo(`Valor inválido em "${rotulo}": use de ${min.toLocaleString('pt-BR', { useGrouping: max > 9999 })} a ${max.toLocaleString('pt-BR', { useGrouping: max > 9999 })}.`)
+}
+
 // ---------- motoristas ----------
 export async function salvarMotorista(id: number | null, voltar: string, _: Estado, f: FormData) {
   return gravar(async (autor) => {
@@ -52,6 +65,8 @@ export async function salvarMotorista(id: number | null, voltar: string, _: Esta
     if (tel.length < 10 || tel.length > 11) throw new ErroCampo('Celular inválido: use DDD + número.')
     const com = Number(o.comissaoPct)
     if (!(com >= 0 && com <= 50)) throw new ErroCampo('A comissão precisa ficar entre 0 e 50%.')
+    confereData(o.cnhAte, 'Validade da CNH')
+    confereData(o.toxicologicoAte, 'Validade do exame toxicológico')
     const pin = String(f.get('pin') ?? '').trim()
     if ((id == null || pin) && !/^\d{4}$/.test(pin)) throw new ErroCampo('O PIN precisa ter 4 números.')
     const dados = {
@@ -64,7 +79,12 @@ export async function salvarMotorista(id: number | null, voltar: string, _: Esta
       await registrar(autor, 'cadastrou', 'motorista', m.id, { nome: m.nome })
       return comMsg(voltar, 'Motorista cadastrado. Envie o link de acesso pelo WhatsApp.') + '&acesso=' + m.id
     }
-    await db.update(s.motoristas).set({ ...dados, ...(dados.ativo ? {} : { versaoSessao: sql`${s.motoristas.versaoSessao} + 1` }) }).where(eq(s.motoristas.id, id))
+    // PIN novo ou cadastro inativo: derruba os aparelhos conectados e o link de acesso antigo.
+    const derruba = Boolean(pin) || !dados.ativo
+    await db.transaction(async (tx) => {
+      await tx.update(s.motoristas).set({ ...dados, ...(derruba ? { versaoSessao: sql`${s.motoristas.versaoSessao} + 1` } : {}) }).where(eq(s.motoristas.id, id))
+      if (derruba) await tx.delete(s.linksAcesso).where(eq(s.linksAcesso.motoristaId, id))
+    })
     await registrar(autor, 'alterou', 'motorista', id, { ...dados, pinHash: pin ? 'alterado' : undefined })
     return comMsg(voltar, 'Alterações salvas')
   })
@@ -100,15 +120,24 @@ export async function salvarCaminhao(id: number | null, voltar: string, _: Estad
     const o = ler(f, camposCaminhao)
     const p = placa(o.placa)
     if (!/^[A-Z]{3}\d[A-Z0-9]\d{2}$/.test(p)) throw new ErroCampo('Placa inválida. Use o formato ABC1D23 ou ABC1234.')
-    const pc = o.placaCarreta ? placa(o.placaCarreta) : null
+    const pc = placa(o.placaCarreta) || null
+    confereFaixa(o.ano, 1950, 2100, 'Ano')
+    confereFaixa(o.km, 0, 9_999_999, 'Km atual')
+    confereFaixa(o.metaConsumo, 0, 50, 'Meta de consumo (km/l)')
+    confereFaixa(o.proximaRevisaoKm, 0, 9_999_999, 'Próxima revisão no km')
+    confereData(o.tacografoAte, 'Tacógrafo aferido até')
+    confereData(o.licenciamentoAte, 'Licenciamento válido até')
     const dados = {
       placa: p, placaCarreta: pc, descricao: String(o.descricao), ano: o.ano ? Math.round(Number(o.ano)) : null, km: Math.round(Number(o.km)),
       metaConsumo: Number(o.metaConsumo), proximaRevisaoKm: o.proximaRevisaoKm ? Math.round(Number(o.proximaRevisaoKm)) : null,
       tacografoAte: o.tacografoAte as string | null, licenciamentoAte: o.licenciamentoAte as string | null, ativo: Boolean(o.ativo),
     }
     if (id == null) {
-      const [c] = await db.insert(s.caminhoes).values(dados).returning()
-      await db.insert(s.pneus).values(gerarPneus(c.id, true))
+      const c = await db.transaction(async (tx) => {
+        const [c] = await tx.insert(s.caminhoes).values(dados).returning()
+        await tx.insert(s.pneus).values(gerarPneus(c.id, true))
+        return c
+      })
       await registrar(autor, 'cadastrou', 'caminhão', c.id, { placa: p })
       return comMsg(voltar, 'Caminhão cadastrado')
     }
@@ -121,9 +150,12 @@ export async function excluirCaminhao(id: number, voltar: string) {
   return gravar(async (autor) => {
     const [{ n }] = await db.select({ n: sql<number>`count(*)::int` }).from(s.viagens).where(eq(s.viagens.caminhaoId, id))
     if (n) throw new ErroCampo('Este caminhão tem viagens lançadas. Para tirar de operação, marque "Em operação: Não".')
-    await db.update(s.motoristas).set({ caminhaoId: null }).where(eq(s.motoristas.caminhaoId, id))
-    await db.delete(s.manutencoes).where(eq(s.manutencoes.caminhaoId, id))
-    await db.delete(s.caminhoes).where(eq(s.caminhoes.id, id))
+    const [{ mn }] = await db.select({ mn: sql<number>`count(*)::int` }).from(s.manutencoes).where(eq(s.manutencoes.caminhaoId, id))
+    if (mn) throw new ErroCampo('Este caminhão tem manutenções lançadas, que contam no resultado dos meses. Para tirar de operação, marque "Em operação: Não".')
+    await db.transaction(async (tx) => {
+      await tx.update(s.motoristas).set({ caminhaoId: null }).where(eq(s.motoristas.caminhaoId, id))
+      await tx.delete(s.caminhoes).where(eq(s.caminhoes.id, id))
+    })
     await registrar(autor, 'excluiu', 'caminhão', id)
     return comMsg(voltar, 'Caminhão excluído')
   })
@@ -148,7 +180,7 @@ export async function salvarViagem(id: number | null, voltar: string, _: Estado,
       if (kmVazio >= kmFinal - kmInicial) throw new ErroCampo('O km vazio precisa ser menor que o total rodado.')
     } else { kmFinal = null; fim = null }
     const com = o.comissaoPct != null ? Number(o.comissaoPct) : null
-    if (com != null && !(com >= 0 && com <= 50)) throw new ErroCampo('A comissão precisa ficar entre 0 e 50%.')
+    if (com != null && !(com >= 0 && com <= 100)) throw new ErroCampo('A comissão precisa ficar entre 0 e 100%.')
     const dados = {
       motoristaId, caminhaoId, origem: String(o.origem), destino: String(o.destino), carga: String(o.carga), frete: Number(o.frete),
       adiantamento: Number(o.adiantamento ?? 0), inicio: String(o.inicio), kmInicial, kmFinal, fim, kmVazio, status,
@@ -159,7 +191,14 @@ export async function salvarViagem(id: number | null, voltar: string, _: Estado,
       vid = v.id
       await registrar(autor, 'criou', 'viagem', v.id, dados)
     } else {
-      await db.update(s.viagens).set({ ...dados, ...(com != null ? { comissaoPct: com } : {}) }).where(eq(s.viagens.id, id))
+      // Comissão e adiantamento também mudam na aba "Comissões e adiantamentos": só grava aqui o que foi mexido neste formulário.
+      const eraCom = Number(f.get('comissaoAntes') ?? NaN), eraAd = Number(f.get('adiantamentoAntes') ?? NaN)
+      const mudouCom = com != null && com !== eraCom, mudouAd = dados.adiantamento !== eraAd
+      const { adiantamento, ...resto } = dados
+      const r = await db.update(s.viagens).set({ ...resto, ...(mudouAd ? { adiantamento } : {}), ...(mudouCom ? { comissaoPct: com, comissaoValor: null } : {}) }).where(and(
+        eq(s.viagens.id, id), mudouAd && Number.isFinite(eraAd) ? eq(s.viagens.adiantamento, eraAd) : undefined, mudouCom && Number.isFinite(eraCom) ? eq(s.viagens.comissaoPct, eraCom) : undefined,
+      )).returning({ id: s.viagens.id })
+      if (!r.length) throw new ErroCampo('Esta viagem foi alterada em outra tela. Recarregue a página e confira a comissão e o adiantamento.')
       await registrar(autor, 'alterou', 'viagem', id, dados)
     }
     if (kmFinal) await db.update(s.caminhoes).set({ km: sql`greatest(${s.caminhoes.km}, ${kmFinal})` }).where(eq(s.caminhoes.id, caminhaoId))
@@ -353,10 +392,10 @@ export async function salvarConfig(_: Estado, f: FormData): Promise<Estado> {
       kmAvisoRevisao: Math.round(n('kmAvisoRevisao', 'Aviso de revisão', 0, 100000)), sulcoMinimo: n('sulcoMinimo', 'Sulco mínimo', 1.6, 15),
       retornoPct: Math.round(n('retornoPct', 'Frete de retorno', 0, 100)),
       nomeEmpresa: String(f.get('nomeEmpresa') ?? '').trim() || 'Empresa FG',
-      whatsappEscritorio: soDigitos(String(f.get('whatsappEscritorio') ?? '')) || null,
+      whatsappEscritorio: soDigitos(String(f.get('whatsappEscritorio') ?? '')).replace(/^55(?=\d{10,11}$)/, '') || null,
     }
     if (dados.diasUrgente > dados.diasAviso) throw new ErroCampo('O prazo urgente precisa ser menor ou igual ao prazo de aviso.')
-    if (dados.whatsappEscritorio && dados.whatsappEscritorio.length < 10) throw new ErroCampo('WhatsApp do escritório: use DDD + número.')
+    if (dados.whatsappEscritorio && !/^\d{10,11}$/.test(dados.whatsappEscritorio)) throw new ErroCampo('WhatsApp do escritório: use DDD + número.')
     await db.update(s.configuracao).set(dados).where(eq(s.configuracao.id, 1))
     await registrar(autor, 'alterou', 'configurações', 1, dados)
     const v = String(f.get('voltar') ?? '')
@@ -366,10 +405,17 @@ export async function salvarConfig(_: Estado, f: FormData): Promise<Estado> {
 export async function trocarSenha(_: Estado, f: FormData): Promise<Estado> {
   const a = await exigirAdmin()
   const atual = String(f.get('atual') ?? ''), nova = String(f.get('nova') ?? '')
+  if (!atual) return { erro: 'Digite a senha atual.' }
+  const { espera } = await reservarTentativa('senha:' + a.id)
+  if (espera) return { erro: `Muitas tentativas erradas. Tente de novo em ${espera} min.` }
   if (!(await confere(atual, a.senhaHash))) return { erro: 'A senha atual não confere.' }
+  await limparFalhas('senha:' + a.id)
   if (nova.length < 8) return { erro: 'A nova senha precisa ter pelo menos 8 caracteres.' }
   if (nova !== String(f.get('confirma') ?? '')) return { erro: 'A confirmação não bate com a nova senha.' }
-  await db.update(s.administradores).set({ senhaHash: await hash(nova) }).where(eq(s.administradores.id, a.id))
+  // Senha nova derruba as outras sessões; só este navegador continua conectado.
+  const [x] = await db.update(s.administradores).set({ senhaHash: await hash(nova), versaoSessao: sql`${s.administradores.versaoSessao} + 1` })
+    .where(eq(s.administradores.id, a.id)).returning({ v: s.administradores.versaoSessao })
+  await iniciarSessao({ tipo: 'admin', id: a.id, v: x.v })
   await registrar('admin:' + a.id, 'trocou a senha', 'administrador', a.id)
   redirect('/admin/config?ok=' + encodeURIComponent('Senha alterada'))
 }
@@ -388,7 +434,14 @@ export async function novoAdmin(_: Estado, f: FormData): Promise<Estado> {
 export async function removerAdmin(id: number) {
   const a = await exigirAdmin()
   if (id === a.id) redirect('/admin/config?erro=' + encodeURIComponent('Você não pode remover o próprio acesso.'))
-  await db.delete(s.administradores).where(and(eq(s.administradores.id, id), ne(s.administradores.id, a.id)))
+  // Trava a lista: se duas pessoas removerem uma à outra ao mesmo tempo, o sistema ficaria sem ninguém e /configurar reabriria para qualquer um.
+  const removeu = await db.transaction(async (tx) => {
+    const vivos = await tx.select({ id: s.administradores.id }).from(s.administradores).orderBy(s.administradores.id).for('update')
+    if (!vivos.some((x) => x.id === a.id)) return false
+    await tx.delete(s.administradores).where(and(eq(s.administradores.id, id), ne(s.administradores.id, a.id)))
+    return true
+  })
+  if (!removeu) redirect('/entrar?saiu=1')
   await registrar('admin:' + a.id, 'removeu', 'administrador', id)
   redirect('/admin/config?ok=' + encodeURIComponent('Acesso removido'))
 }
@@ -396,7 +449,21 @@ export async function removerAdmin(id: number) {
 // ---------- acerto ----------
 export async function marcarPago(motoristaId: number, mes: string, valor: number, voltar: string) {
   const a = await exigirAdmin()
-  await db.insert(s.acertos).values({ motoristaId, mes, valor }).onConflictDoUpdate({ target: [s.acertos.motoristaId, s.acertos.mes], set: { valor, pagoEm: new Date() } })
+  if (!mesValido(mes)) redirect(comMsg(voltar, 'Mês inválido', 'erro'))
+  // O cadeado espera uma gravação em andamento na aba Comissões; depois de marcado como pago, ela não grava mais.
+  const [novo] = await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${motoristaId})`)
+    return tx.insert(s.acertos).values({ motoristaId, mes, valor }).onConflictDoNothing().returning()
+  })
+  if (!novo) redirect(comMsg(voltar, 'Este acerto já estava marcado como pago.', 'erro'))
+  // Recalcula: se algo mudou depois que a tela foi aberta, não deixa um valor antigo registrado como pago.
+  const lancs = (await lancamentosDoMes(mes)).filter((l) => l.motoristaId === motoristaId)
+  const atual = acerto(await viagensDoMes(mes, { motoristaId }), (await config()).retornoPct, lancs).saldo
+  if (atual !== valor) {
+    await db.delete(s.acertos).where(eq(s.acertos.id, novo.id))
+    revalidatePath('/admin', 'layout')
+    redirect(comMsg(voltar, `O saldo mudou para ${reaisC(atual)}. Confira e marque de novo.`, 'erro'))
+  }
   await registrar('admin:' + a.id, 'marcou acerto como pago', 'acerto', `${motoristaId}/${mes}`, { valor })
   revalidatePath('/admin', 'layout')
   redirect(comMsg(voltar, 'Acerto marcado como pago'))

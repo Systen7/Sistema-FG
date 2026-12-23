@@ -144,6 +144,39 @@ tfoot td { font-weight: 600; border-top: 1px solid var(--road3) }
 .seg button, .seg a { border: 0; background: transparent; color: var(--muted); padding: 7px 13px; border-radius: 5px; font-weight: 500; text-decoration: none; white-space: nowrap }
 .seg [aria-pressed="true"], .seg [aria-current="page"] { background: var(--y); color: var(--y-ink) }
 
+/* ---------- comissões e adiantamentos ---------- */
+.conta { display: inline-flex; flex-direction: column; gap: 3px; min-width: 200px }
+.conta-l { display: flex; border: 1px solid var(--road3); border-radius: 6px; background: var(--bg); overflow: hidden }
+.conta-l:focus-within { border-color: var(--yt); box-shadow: 0 0 0 3px rgba(126, 166, 255, .18) }
+.conta-l:has([aria-invalid="true"]) { border-color: var(--bad) }
+.conta-l .inp { border: 0; border-radius: 0; text-align: right; box-shadow: none; font-variant-numeric: tabular-nums; padding: 8px }
+.conta-l button { border: 0; background: var(--surface2); color: var(--yt); min-width: 40px; display: grid; place-items: center }
+.conta-l button:hover { background: var(--road3) }
+.inp:disabled { opacity: .7 }
+.inp[aria-invalid="true"] { border-color: var(--bad) }
+.list > .lanc { display: grid; grid-template-columns: minmax(190px, 230px) minmax(160px, 1fr) 220px auto; align-items: start }
+.pdfs { position: absolute; top: 18px; right: 18px; z-index: 1 }
+@media (max-width: 900px) { .pdfs { position: static } }
+.salvar.sujo { position: sticky; bottom: 0; z-index: 20 }
+.salvar { background: var(--surface); border: 1px solid var(--road3); border-radius: 10px; padding: 12px 16px; padding-bottom: calc(12px + var(--safe-b)) }
+@media (max-width: 760px) { .list > .lanc { grid-template-columns: minmax(0, 1fr) auto } .list > .lanc > :nth-child(1), .list > .lanc > :nth-child(2) { grid-column: 1 / -1 } }
+.denso th, .denso td { padding-left: 6px; padding-right: 6px }
+/* No celular cada viagem vira um bloco, com os campos inteiros na tela. */
+@media (max-width: 760px) {
+  .blocos, .blocos tbody { display: block }
+  .blocos thead { display: none }
+  .blocos tr { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; padding: 16px 0; border-bottom: 1px solid var(--line2) }
+  .blocos tr:last-child { border-bottom: 0 }
+  .blocos td { display: flex; flex-direction: column; gap: 3px; padding: 0; border: 0; text-align: left; min-width: 0 }
+  .blocos td::before { content: attr(data-t); font-size: 12.5px; color: var(--muted) }
+  .blocos td.r br { display: none }
+  .blocos td:first-child { display: block }
+  .blocos td:first-child, .blocos td:nth-child(4), .blocos td:nth-child(5), .blocos td:nth-child(6) { grid-column: 1 / -1 }
+  .blocos td:first-child::before { content: none }
+  .conta { display: flex; min-width: 0 }
+  .conta-l button { min-width: 48px; min-height: 48px }
+}
+
 /* ---------- diálogo e aviso flutuante ---------- */
 .ov { position: fixed; inset: 0; background: var(--scrim); display: grid; place-items: center; padding: 16px; z-index: 50; animation: fade .15s ease-out }
 .dlg {

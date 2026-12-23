@@ -14,9 +14,15 @@ export async function guardarNoBlob(dados: Buffer, mime: string, pasta = 'compro
 /** Guarda um arquivo (foto ou PDF) e devolve o id do registro em "fotos". */
 export async function guardarArquivo(dados: Buffer, mime: string, pasta = 'comprovantes'): Promise<string> {
   const { db, schema: s } = await import('@/db')
-  const valores = usaBlob() ? { chave: await guardarNoBlob(dados, mime, pasta) } : { dados }
-  const [r] = await db.insert(s.fotos).values({ ...valores, mime, tamanho: dados.length }).returning({ id: s.fotos.id })
-  return r.id
+  const chave = usaBlob() ? await guardarNoBlob(dados, mime, pasta) : null
+  try {
+    const [r] = await db.insert(s.fotos).values({ ...(chave ? { chave } : { dados }), mime, tamanho: dados.length }).returning({ id: s.fotos.id })
+    return r.id
+  } catch (e) {
+    // sem o registro no banco ninguém acharia o arquivo no Blob: apaga
+    if (chave) try { const { del } = await import('@vercel/blob'); await del(chave) } catch (x) { console.error('Falha ao apagar do Blob', x) }
+    throw e
+  }
 }
 
 export async function lerDoBlob(chave: string) {

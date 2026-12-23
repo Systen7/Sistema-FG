@@ -4,6 +4,7 @@ import { exigirMotorista } from '@/lib/auth'
 import { primeiroNome } from '@/lib/format'
 import { Instalar } from '../conta/conta-cliente'
 import { LembrarTelefone } from './lembrar'
+import { PaginasOffline } from '../shell'
 
 export const metadata = { title: 'Bem-vindo' }
 
@@ -19,6 +20,7 @@ export default async function BemVindo() {
   return (
     <>
       <LembrarTelefone tel={m.telefone} />
+      <PaginasOffline motoristaId={m.id} viagemId={0} />
       <div>
         <h1>Bem-vindo, {primeiroNome(m.nome)}</h1>
         <p className="muted" style={{ marginTop: 6 }}>Você já está conectado. Este é o app da empresa para suas viagens.</p>

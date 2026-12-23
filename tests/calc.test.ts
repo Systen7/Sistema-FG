@@ -4,7 +4,7 @@ import { lerNumero, lerReais, reais, reaisC } from '@/lib/format'
 import { calcAlertas } from '@/lib/alertas'
 
 const v = (o: Partial<ViagemCompleta> = {}): ViagemCompleta => ({
-  id: 1, motoristaId: 1, caminhaoId: 1, origem: 'A', destino: 'B', carga: 'Soja', frete: 1_000_000, comissaoPct: 10, adiantamento: 100_000,
+  id: 1, motoristaId: 1, caminhaoId: 1, origem: 'A', destino: 'B', carga: 'Soja', frete: 1_000_000, comissaoPct: 10, comissaoValor: null, adiantamento: 100_000,
   inicio: '2026-09-01', fim: '2026-09-03', kmInicial: 1000, kmFinal: 2000, kmVazio: 0, status: 'encerrada', criadoEm: new Date(), despesas: [], ...o,
 })
 const d = (o: Record<string, unknown>) => ({
@@ -37,7 +37,7 @@ describe('cálculo da viagem', () => {
 describe('acerto e resultado do mês', () => {
   it('acerto = comissões + reembolsos − adiantamentos, só viagens encerradas', () => {
     const a = acerto([v({ despesas: [d({ valor: 9_000, pagoPor: 'motorista' })] }), v({ status: 'andamento', kmFinal: null })], 60)
-    expect(a).toEqual({ viagens: 1, comissao: 100_000, reembolso: 9_000, adiantamento: 100_000, saldo: 9_000 })
+    expect(a).toMatchObject({ viagens: 1, comissao: 100_000, reembolso: 9_000, adiantamento: 100_000, saldo: 9_000 })
   })
   it('custos fixos proporcionais no mês corrente', () => {
     expect(fracaoMes('2026-09', '2026-10-15')).toBe(1)
