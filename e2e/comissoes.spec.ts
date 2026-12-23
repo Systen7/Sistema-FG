@@ -32,6 +32,8 @@ test('edita comissão, adiantamento e valores avulsos, e o acerto acompanha', as
   await expect(p.getByText('Tudo salvo')).toBeVisible()
   await p.reload()
   expect(await saldo()).toBeCloseTo(antes + 950 + 110, 2)
+  const [baixado] = await Promise.all([p.waitForEvent('download'), p.getByRole('link', { name: 'Baixar PDF' }).click()])
+  expect(baixado.suggestedFilename()).toMatch(/^fg-comissoes-\d{4}-\d{2}-[a-z-]+\.pdf$/)
   const url = p.url(), txt = await p.getByTestId('saldo').innerText()
 
   // acerto mostra o mesmo saldo; pago, a edição trava; reaberto, destrava

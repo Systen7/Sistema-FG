@@ -2,7 +2,7 @@
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, useTransition } from 'react'
-import { Calculator, Minus, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
+import { Calculator, Download, Minus, Plus, RotateCcw, Save, Trash2 } from 'lucide-react'
 import { toast } from '@/components/toast'
 import { resolverConta, textoValor } from '@/lib/conta'
 import { comissaoDe } from '@/lib/calc'
@@ -91,6 +91,13 @@ export function Editor({ motoristaId, nome, mes, nomeMes, travado, reembolso, vi
   return (
     <>
       <section className="hero">
+        <div className="row pdfs">
+          {/* O PDF sai com o que está salvo; com mudança pendente, sairia diferente da tela. */}
+          {sujo ? <span className="small warnc">Salve para baixar o PDF</span> : <>
+            <a className="btn sm" href={`/api/admin/exportar?tipo=comissoes&mes=${mes}&motorista=${motoristaId}`} download><Download className="ico" />Baixar PDF</a>
+            <a className="btn sm" href={`/api/admin/exportar?tipo=comissoes&mes=${mes}`} download><Download className="ico" />PDF de todos</a>
+          </>}
+        </div>
         <div>
           <span className="lbl">{saldo < 0 ? 'Motorista devolve' : 'Saldo a pagar'} · {nome} · {nomeMes}</span>
           <b className={'big' + (saldo < 0 ? ' negv' : '')} style={{ fontSize: 'clamp(38px, 6vw, 64px)' }} aria-live="polite" data-testid="saldo">{reaisC(Math.abs(saldo))}</b>

@@ -5,10 +5,14 @@ import { config, viagensFiltradas, motoristas, caminhoes, manutencoes, lancament
 import { acerto, calcViagem } from '@/lib/calc'
 import { dataDe, mesAtual, mesValido, nomeMes } from '@/lib/datas'
 import { dataCurta, dataLonga, nomeTipo, num, reaisC } from '@/lib/format'
-import { gerarPdf, type Coluna } from '@/lib/pdf'
+import { gerarPdf, gerarPdfComissoes, type Coluna } from '@/lib/pdf'
 
 const val = (c: number) => (c < 0 ? '-' : '') + num(Math.abs(c) / 100, 2) // o "R$" fica no título da coluna
 const soma = <T,>(xs: T[], f: (x: T) => number) => xs.reduce((s, x) => s + f(x), 0)
+const enviar = (pdf: ArrayBuffer, nome: string) => new Response(pdf, {
+  headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="fg-${nome}.pdf"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
+})
+const AVULSO = { adiantamento: 'Adiantamento avulso', desconto: 'Desconto', acrescimo: 'Acréscimo' }
 const SITUACAO = { pendente: 'Pendente', aprovada: 'Aprovada', recusada: 'Recusada' }
 const SITUACAO_DOC = { autorizado: 'Autorizado', encerrado: 'Encerrado', cancelado: 'Cancelado', sem_protocolo: 'Sem protocolo' }
 
@@ -23,6 +27,34 @@ export async function GET(req: Request) {
   const pl = (id: number) => cs.find((c) => c.id === id)?.placa ?? ''
   let titulo: string, colunas: Coluna[], linhas: string[][], total: string[] | undefined
   const filtros: string[] = []
+  const geradoEm = new Date().toLocaleString('pt-BR', { timeZone: process.env.TZ_EMPRESA || 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' })
+
+  if (tipo === 'comissoes') {
+    const m = mes ?? mesAtual(), motoristaId = Number(p.get('motorista')) || undefined
+    const [vs, lancs, pagos] = await Promise.all([viagensFiltradas({ mes: m, motoristaId }, null), lancamentosDoMes(m), acertosDoMes(m)])
+    const lista = ms.filter((mo) => !motoristaId || mo.id === motoristaId).map((mo) => {
+      const minhas = vs.filter((v) => v.motoristaId === mo.id).map((v) => ({ v, c: calcViagem(v, cfg.retornoPct) })), ls = lancs.filter((l) => l.motoristaId === mo.id)
+      return { mo, minhas, ls, a: acerto(minhas.map((x) => x.v), cfg.retornoPct, ls), pago: pagos.find((x) => x.motoristaId === mo.id) }
+    }).filter((x) => motoristaId || x.minhas.length || x.ls.length)
+    const nome = motoristaId ? '-' + nm(motoristaId).normalize('NFD').replace(/[^a-zA-Z ]/g, '').trim().replace(/ +/g, '-').toLowerCase() : ''
+    return enviar(gerarPdfComissoes({
+      mes: nomeMes(m), empresa: cfg.nomeEmpresa, geradoEm,
+      motoristas: lista.map(({ mo, minhas, ls, a, pago }) => {
+        const enc = minhas.filter((x) => x.v.status === 'encerrada'), fica = ({ v, c }: (typeof minhas)[number]) => c.comissao + c.reembolso - v.adiantamento
+        return {
+          nome: mo.nome, situacao: pago ? `pago em ${dataLonga(dataDe(pago.pagoEm))}${pago.valor !== a.saldo ? ` (foi pago R$ ${val(pago.valor)})` : ''}` : 'em aberto',
+          viagens: minhas.map((x) => [
+            `${x.v.id} - ${x.v.origem} > ${x.v.destino}${x.v.status === 'andamento' ? '\n(em viagem, fora do saldo)' : ''}`, `${dataLonga(x.v.inicio)}\n${x.v.fim ? dataLonga(x.v.fim) : 'em viagem'}`, x.v.frete ? val(x.v.frete) : 'a confirmar',
+            val(x.c.comissao) + (x.v.comissaoValor == null ? `\n(${num(x.v.comissaoPct, x.v.comissaoPct % 1 ? 2 : 0)}%)` : '\n(valor fixo)'), val(x.c.reembolso), val(-x.v.adiantamento), val(fica(x)),
+          ]),
+          totalViagens: ['Total das encerradas', '', val(soma(enc, (x) => x.v.frete)), val(soma(enc, (x) => x.c.comissao)), val(soma(enc, (x) => x.c.reembolso)), val(-soma(enc, (x) => x.v.adiantamento)), val(soma(enc, fica))],
+          avulsos: ls.map((l) => [AVULSO[l.tipo], l.descricao, (l.tipo === 'acrescimo' ? '+' : '') + val(l.tipo === 'acrescimo' ? l.valor : -l.valor)]),
+          resumo: [['Comissões', val(a.comissao)], ['Reembolsos', val(a.reembolso)], ['Acréscimos', val(a.acrescimo)], ['Adiantamentos', val(-a.adiantamento)], ['Descontos', val(-a.desconto)]],
+          saldo: [a.saldo < 0 ? 'Motorista devolve' : 'Saldo do motorista', 'R$ ' + val(Math.abs(a.saldo))],
+        }
+      }),
+    }), `comissoes-${m}${nome}`)
+  }
 
   if (tipo === 'viagens') {
     const st = p.get('status'), status = st === 'andamento' || st === 'encerrada' ? st : undefined
@@ -80,9 +112,7 @@ export async function GET(req: Request) {
 
   const pdf = gerarPdf({
     titulo, colunas, linhas, total, subtitulo: [mes ? nomeMes(mes) : 'Todos os meses', ...filtros].join(' · '), empresa: cfg.nomeEmpresa, vazio: 'Nenhum registro neste período.',
-    geradoEm: new Date().toLocaleString('pt-BR', { timeZone: process.env.TZ_EMPRESA || 'America/Sao_Paulo', dateStyle: 'short', timeStyle: 'short' }),
+    geradoEm,
   })
-  return new Response(pdf, {
-    headers: { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="fg-${tipo}-${mes ?? 'tudo'}.pdf"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
-  })
+  return enviar(pdf, `${tipo}-${mes ?? 'tudo'}`)
 }
